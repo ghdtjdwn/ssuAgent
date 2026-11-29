@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import httpx
+import httpx2
 import pytest
 from langchain_core.tools import StructuredTool, tool
+from mcp.shared.exceptions import MCPError
+from mcp.types import CONNECTION_CLOSED
 
 from ssu_agent.mcp_client import mcp_failure_log_fields, wrap_mcp_tool_for_retry
 from ssu_agent.supervisor.graph import categorise_tools
@@ -31,6 +34,34 @@ async def test_retry_wrapper_retries_transport_exception_once():
     result = await wrapped.ainvoke({})
 
     assert result == "ok"
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx2.ConnectError("connection dropped"),
+        MCPError(CONNECTION_CLOSED, "Connection closed"),
+    ],
+)
+async def test_retry_wrapper_retries_mcp_sdk_transport_failures(failure: Exception):
+    calls = 0
+
+    async def flaky_tool_impl() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise failure
+        return "ok"
+
+    flaky_tool = StructuredTool.from_function(
+        coroutine=flaky_tool_impl,
+        name="sdk_flaky_tool",
+        description="MCP SDK 2.x transport failure fixture.",
+    )
+
+    assert await wrap_mcp_tool_for_retry(flaky_tool, retry_backoff_seconds=0).ainvoke({}) == "ok"
     assert calls == 2
 
 

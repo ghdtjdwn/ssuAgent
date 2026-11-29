@@ -426,7 +426,7 @@ async def build_supervisor_graph(
 
     if all_tools is None:
         client = create_mcp_client()
-        all_tools = wrap_mcp_tools_for_retry(await client.get_tools())
+        all_tools = wrap_mcp_tools_for_retry(await client.list_tools())
 
     if checkpointer is None:
         from langgraph.checkpoint.memory import MemorySaver

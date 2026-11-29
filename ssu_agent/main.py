@@ -1323,7 +1323,7 @@ async def deep_health():
     try:
         client = create_mcp_client(timeout_seconds=_DEEP_HEALTH_MCP_TIMEOUT_SECONDS)
         await asyncio.wait_for(
-            client.get_tools(),
+            client.list_tools(),
             timeout=_DEEP_HEALTH_MCP_TIMEOUT_SECONDS,
         )
     except Exception as exc:

@@ -6,11 +6,14 @@ from collections.abc import Iterable
 from typing import Any
 
 import httpx
+import httpx2
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 from langchain_core.callbacks.manager import AsyncCallbackManagerForToolRun
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED
 from pydantic import PrivateAttr
 
@@ -29,31 +32,32 @@ _RETRYABLE_MCP_ERROR_MESSAGES = (
     "invalid or expired session",
     "timed out while waiting for response",
 )
-_HTTPX_TRANSPORT_EXCEPTIONS = (
-    httpx.ConnectError,
-    httpx.ReadError,
-    httpx.RemoteProtocolError,
-    httpx.ConnectTimeout,
-    httpx.ReadTimeout,
-    httpx.WriteError,
-    httpx.WriteTimeout,
-    httpx.PoolTimeout,
+# The MCP 2.x SDK transport is built on httpx2; httpx stays for other HTTP paths.
+_HTTPX_TRANSPORT_EXCEPTIONS = tuple(
+    getattr(module, name)
+    for module in (httpx, httpx2)
+    for name in (
+        "ConnectError",
+        "ReadError",
+        "RemoteProtocolError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteError",
+        "WriteTimeout",
+        "PoolTimeout",
+    )
 )
+_HTTP_STATUS_ERRORS = (httpx.HTTPStatusError, httpx2.HTTPStatusError)
 
 
-def create_mcp_client(*, timeout_seconds: float | None = None) -> MultiServerMCPClient:
-    connection: dict[str, Any] = {
-        "url": config.SSUMCP_URL,
-        "transport": "streamable_http",
-    }
-    if timeout_seconds is not None:
-        connection["timeout"] = timeout_seconds
-        connection["sse_read_timeout"] = timeout_seconds
-
-    return MultiServerMCPClient(
-        {
-            "ssuMCP": connection,
-        }
+def create_mcp_client(*, timeout_seconds: float | None = None) -> MCPAdapter:
+    return MCPAdapter(
+        Client(
+            StreamableHttpTransport(config.SSUMCP_URL),
+            name="ssuMCP",
+            timeout=timeout_seconds,
+            init_timeout=timeout_seconds,
+        )
     )
 
 
@@ -76,12 +80,12 @@ def _is_retryable_mcp_transport_error(exc: BaseException) -> bool:
         if isinstance(current, _HTTPX_TRANSPORT_EXCEPTIONS):
             return True
 
-        if isinstance(current, httpx.HTTPStatusError):
+        if isinstance(current, _HTTP_STATUS_ERRORS):
             response = current.response
             if response is not None and response.status_code in _RETRYABLE_HTTP_STATUS_CODES:
                 return True
 
-        if isinstance(current, McpError):
+        if isinstance(current, MCPError):
             message = str(current).lower()
             code = current.error.code
             if code in {CONNECTION_CLOSED, httpx.codes.REQUEST_TIMEOUT}:
@@ -118,7 +122,7 @@ def mcp_failure_log_fields(exc: BaseException) -> tuple[str, str]:
     for current in _walk_exception_tree(exc):
         if not isinstance(current, BaseExceptionGroup):
             exception_types.add(type(current).__name__)
-        if isinstance(current, httpx.HTTPStatusError):
+        if isinstance(current, _HTTP_STATUS_ERRORS):
             status = current.response.status_code
             if 100 <= status <= 599:
                 http_statuses.add(status)
