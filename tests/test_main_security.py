@@ -210,7 +210,7 @@ def test_deep_health_reports_mcp_up(monkeypatch: pytest.MonkeyPatch, client: Tes
         def __init__(self):
             self.calls = 0
 
-        async def get_tools(self):
+        async def list_tools(self):
             self.calls += 1
             return []
 
@@ -233,7 +233,7 @@ def test_deep_health_reports_mcp_up(monkeypatch: pytest.MonkeyPatch, client: Tes
 
 def test_deep_health_reports_mcp_down(monkeypatch: pytest.MonkeyPatch, client: TestClient):
     class FailingMCPClient:
-        async def get_tools(self):
+        async def list_tools(self):
             raise RuntimeError("ssuMCP unavailable")
 
     monkeypatch.setattr(
@@ -257,7 +257,7 @@ def test_deep_health_log_excludes_transport_exception_message(
     response = httpx.Response(429, request=request, text=secret)
 
     class FailingMCPClient:
-        async def get_tools(self):
+        async def list_tools(self):
             raise ExceptionGroup(
                 f"outer {secret}",
                 [
