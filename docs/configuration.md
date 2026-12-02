@@ -61,11 +61,12 @@ scrub, explicit DELETE, retention과 saver trigger는 모두 owner row를 먼저
 | 변수 | 기본값 | 역할 |
 | --- | --- | --- |
 | `ANTHROPIC_MODEL` | `claude-haiku-4-5` | Anthropic provider model |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq provider model |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Google provider model |
+| `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter provider model (무료 모델 router slug) |
 | `AGENT_PG_POOL_MAX_SIZE` | `5` | psycopg async connection pool 상한 |
 
-Groq와 OpenRouter model은 현재 `ssu_agent/llm_factory.py`에서 고정한다. model 변경은 provider별
-tool-call 형식과 routing/safety 평가를 함께 검증한다.
+model 변경은 provider별 tool-call 형식과 routing/safety 평가를 함께 검증한다.
 
 ## 빌드 메타데이터
 

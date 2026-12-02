@@ -27,3 +27,4 @@ ssuAgent의 아키텍처 결정 기록이다. 번호는 작성 순서이며 0002
 | [0023](0023-conversation-lifecycle-and-edge-identity.md) | 대화 capability, 수명 주기와 edge identity hardening | 2026-07-27 | Accepted | request-scoped MCP capability, 소유권 검증 삭제 API, 30일 retention, 서명된 edge identity |
 | [0024](0024-single-vm-compose-timer-deploy.md) | k3s/ArgoCD에서 단일 VM Docker Compose와 timer 기반 image pull로 전환 | 2026-10-15 (문서화 2026-11-09) | Accepted | 무료 한도 안의 1 vCPU/6GB VM 하나에서 Compose로 운영, 15분 timer가 GHCR `sha-<commit>` image를 pull해 교체하고 `/ready` 실패 시 복귀. HPA/PDB·GitOps write-back 없음 |
 | [0025](0025-mcp-sdk-2-langchain-mcp.md) | MCP SDK 2.x와 `langchain.mcp`로 전환 | 2026-11-29 | Accepted | 유지보수 종료된 `langchain-mcp-adapters`를 `langchain[mcp]`로 교체, `httpx2` 예외도 재시도 분류 |
+| [0026](0026-configurable-groq-openrouter-models.md) | Groq·OpenRouter 모델을 설정값으로 분리 | 2026-12-02 | Accepted | 제거된 Groq·OpenRouter 모델 id를 `openai/gpt-oss-120b`, `openrouter/free`로 교체하고 `GROQ_MODEL`/`OPENROUTER_MODEL` 환경 변수로 변경 가능하게 함 |

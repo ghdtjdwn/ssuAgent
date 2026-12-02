@@ -109,3 +109,7 @@ Groq를 포함한 프로바이더의 모델별 한도, 가격, 제공 여부는 
 또는 정확도 우위를 뜻하지 않는다. 배포 전에는 공식 provider 문서와 계정 한도를 다시
 확인하고, 모델/버전/데이터셋/비용 경계가 기록된 별도 평가 없이 품질 우위를 주장하지
 않는다.
+
+## 갱신 (2026-12-02) — 모델 id 교체
+
+본문의 `llama-3.3-70b-versatile`과 `meta-llama/llama-3.3-70b-instruct:free`는 각각 Groq와 OpenRouter에서 제거되어 호출할 수 없다. 현재 기본값과 설정 방법은 [ADR 0026](0026-configurable-groq-openrouter-models.md)을 따른다.

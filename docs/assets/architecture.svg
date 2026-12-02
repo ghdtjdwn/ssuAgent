@@ -176,7 +176,7 @@
     <rect x="1227" y="497" width="186" height="30" rx="15" fill="#ede9fe"/>
     <text x="1320" y="517" text-anchor="middle" font-size="10.8" fill="#5b21b6">Anthropic · optional first</text>
     <rect x="1227" y="538" width="186" height="30" rx="15" fill="#ede9fe"/>
-    <text x="1320" y="558" text-anchor="middle" font-size="10.8" fill="#5b21b6">Groq · Llama 3.3</text>
+    <text x="1320" y="558" text-anchor="middle" font-size="10.8" fill="#5b21b6">Groq · gpt-oss</text>
     <rect x="1227" y="579" width="186" height="30" rx="15" fill="#ede9fe"/>
     <text x="1320" y="599" text-anchor="middle" font-size="10.8" fill="#5b21b6">Gemini</text>
     <rect x="1227" y="620" width="186" height="30" rx="15" fill="#ede9fe"/>
