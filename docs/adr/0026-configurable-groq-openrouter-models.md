@@ -35,3 +35,6 @@ Groq와 OpenRouter 모델 id가 코드에 고정되어 있어 모델이 사라�
 - `openrouter/free`는 실제 응답 모델이 시점마다 달라진다. tool-call 품질 편차는 provider fallback이
   흡수하며, 모델을 고정해야 하면 `OPENROUTER_MODEL`로 지정한다.
 - 이전 모델 id를 적은 ADR 0004 본문은 당시 결정 기록으로 그대로 둔다.
+- Groq는 `max_retries=0`으로 둔다. 무료 등급의 분당 토큰 한도에 걸리면 SDK가 `Retry-After`만큼
+  기다린 뒤 재시도하는데, production에서 429 한 번에 최대 46초가 걸려 웹 프록시의 60초 제한을
+  넘겼다. 재시도 없이 다음 provider로 넘긴다.

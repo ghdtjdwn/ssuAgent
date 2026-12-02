@@ -74,7 +74,10 @@ def get_llm_sequence() -> list[BaseChatModel]:
             ChatGroq(
                 model=config.GROQ_MODEL,
                 api_key=config.GROQ_API_KEY,
-                max_retries=1,
+                # The SDK sleeps for Retry-After before a retry; on the free tier's
+                # per-minute token limit that was up to 46s per 429 in prod, which
+                # held the turn past the web proxy's 60s limit. Fall through instead.
+                max_retries=0,
             )
         )
 
