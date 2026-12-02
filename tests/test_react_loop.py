@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from pydantic import Field
 
+from ssu_agent import privacy
 from ssu_agent.agents.react_loop import (
     _MAX_TOOL_TURNS,
     EMPTY_RESPONSE_FALLBACK,
@@ -477,7 +478,9 @@ async def test_upstream_status_name_inside_normal_data_does_not_trigger_guard():
     result = await run_react_loop([llm], [dashboard], "시스템", "LMS 에이전트", _state(), {})
 
     assert len(llm.seen_inputs) == 2
-    assert result["messages"][-1].content == "[LMS 에이전트] 정상 LMS 대시보드 답변입니다."
+    # The model's answer, built from an LMS result, is checkpointed as the stand-in
+    # (a guard's fixed failure message would be stored as is).
+    assert result["messages"][-1].content == f"[LMS 에이전트] {privacy.REDACTED_ANSWER}"
 
 
 @pytest.mark.asyncio
@@ -516,9 +519,7 @@ async def test_non_retryable_domain_outcome_reaches_model_synthesis():
     )
 
     assert len(llm.seen_inputs) == 2
-    assert result["messages"][-1].content == (
-        "[LMS 에이전트] 먼저 강의자료 내보내기를 준비해 주세요."
-    )
+    assert result["messages"][-1].content == f"[LMS 에이전트] {privacy.REDACTED_ANSWER}"
 
 
 @pytest.mark.asyncio
@@ -589,3 +590,76 @@ async def test_cross_agent_history_is_removed_before_model_invocation():
     assert '"available": 8' not in model_input
     assert "도서관 5층" not in model_input
     assert "일반 졸업 기준 알려줘" in model_input
+
+
+@pytest.mark.asyncio
+async def test_body_reads_past_the_per_turn_limit_are_refused_not_run():
+    reads: list[str] = []
+
+    @tool
+    def read_lms_material(content_id: str, cursor: str = "") -> str:
+        """Read one page of a material."""
+        reads.append(cursor)
+        return '{"status":"OK","data":{"text":"page","truncated":true,"nextCursor":"next"}}'
+
+    def read(call_id: str) -> dict:
+        return {"id": call_id, "name": "read_lms_material", "args": {"content_id": "c"}}
+
+    llm = _CapturingSeqLLM(
+        responses=[
+            AIMessage(content="", tool_calls=[read("r1"), read("r2")]),
+            AIMessage(content="", tool_calls=[read("r3"), read("r4")]),
+            AIMessage(content="3쪽까지 읽었어요. 나머지는 읽지 않았어요."),
+        ]
+    )
+
+    result = await run_react_loop(
+        [llm],
+        [read_lms_material],
+        "prompt",
+        "LMS 에이전트",
+        _state(),
+        {},
+        read_tool_names=frozenset({"read_lms_material"}),
+        read_call_limit=3,
+        max_tool_turns=5,
+    )
+
+    assert len(reads) == 3
+    last_input = llm.seen_inputs[-1]
+    results = {m.tool_call_id: m.content for m in last_input if isinstance(m, ToolMessage)}
+    assert '"READ_LIMIT"' in results["r4"] and '"READ_LIMIT"' not in results["r3"]
+    assert privacy.REDACTED_ANSWER in result["messages"][0].content  # the model answered
+
+
+@pytest.mark.asyncio
+async def test_body_reads_in_one_batch_run_one_at_a_time():
+    running = {"now": 0, "max": 0}
+
+    @tool
+    async def read_lms_material(content_id: str) -> str:
+        """Read one page of a material."""
+        running["now"] += 1
+        running["max"] = max(running["max"], running["now"])
+        await asyncio.sleep(0.01)
+        running["now"] -= 1
+        return '{"status":"OK","data":{"text":"page"}}'
+
+    calls = [
+        {"id": f"r{i}", "name": "read_lms_material", "args": {"content_id": str(i)}}
+        for i in range(2)
+    ]
+    llm = _SeqLLM(responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="요약")])
+
+    await run_react_loop(
+        [llm],
+        [read_lms_material],
+        "prompt",
+        "LMS 에이전트",
+        _state(),
+        {},
+        read_tool_names=frozenset({"read_lms_material"}),
+        read_call_limit=3,
+    )
+
+    assert running["max"] == 1

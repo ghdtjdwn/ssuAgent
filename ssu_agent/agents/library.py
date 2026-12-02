@@ -71,9 +71,22 @@ from ssu_agent.agents.react_loop import (
     drop_routing_messages,
     latest_turn_messages,
 )
-from ssu_agent.llm_factory import create_llm, get_llm_sequence
+from ssu_agent.llm_factory import (
+    chain_provider_failure,
+    create_llm,
+    get_llm_sequence,
+    log_fallback_served,
+    log_provider_failure,
+    now_message,
+    system_message,
+)
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
-from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing, tool_result_to_text
+from ssu_agent.tool_results import (
+    content_to_text,
+    sanitize_tool_pairing,
+    strip_thinking_blocks,
+    tool_result_to_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -738,14 +751,17 @@ def build_library_agent(
         input_messages = sanitize_tool_pairing([SystemMessage(content=prompt), *messages])
 
         last_exc: Exception | None = None
-        for _llm in llm_seq:
+        for position, _llm in enumerate(llm_seq):
             provider = _provider_label(_llm)
             try:
                 llm_with_tools = _llm.bind_tools(model_tools)
-                history = list(input_messages)
+                history = [system_message(_llm, prompt), now_message(), *input_messages[1:]]
+                new_from = len(history)  # model output starts here
 
-                for _ in range(6):
+                for step in range(6):
                     response = await llm_with_tools.ainvoke(history, config=config)
+                    if step == 0:
+                        log_fallback_served("library", provider, position)
                     history.append(response)
 
                     if not response.tool_calls:
@@ -830,9 +846,11 @@ def build_library_agent(
                     if hitl_triggered:
                         break
 
-                output_messages = sanitize_messages_for_model(
-                    history[len(input_messages) :],
-                    mcp_session_id,
+                output_messages = strip_thinking_blocks(
+                    sanitize_messages_for_model(
+                        history[new_from:],
+                        mcp_session_id,
+                    )
                 )
                 apply_empty_response_fallback(output_messages)
                 for msg in output_messages:
@@ -846,12 +864,8 @@ def build_library_agent(
                 # last exception (last_exc only), hiding WHY the earlier
                 # (preferred) providers failed when diagnosing quota/schema
                 # errors in prod. Mirrors react_loop.run_react_loop's logging.
-                logger.warning(
-                    "[library] provider=%s failed: type=%s",
-                    provider,
-                    type(exc).__name__,
-                )
-                last_exc = exc
+                log_provider_failure("library", provider, exc)
+                last_exc = chain_provider_failure(exc, last_exc)
 
         raise last_exc or RuntimeError("All LLM providers exhausted")
 

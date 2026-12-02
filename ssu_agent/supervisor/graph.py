@@ -56,6 +56,8 @@ import logging
 import re
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ToolErrorMiddleware
+from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -72,9 +74,20 @@ from ssu_agent.agents.auth_guard import (
 from ssu_agent.agents.library import build_library_agent
 from ssu_agent.agents.lms import build_lms_agent
 from ssu_agent.agents.react_loop import drop_routing_messages, latest_turn_messages
-from ssu_agent.llm_factory import get_llm_sequence
+from ssu_agent.llm_factory import (
+    chain_provider_failure,
+    get_llm_sequence,
+    log_fallback_served,
+    log_provider_failure,
+    now_message,
+    system_message,
+)
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
-from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing
+from ssu_agent.tool_results import (
+    content_to_text,
+    sanitize_tool_pairing,
+    strip_thinking_blocks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +135,13 @@ _LMS_NAMES = {
     "prepare_lms_material_export",
     "confirm_lms_material_export",
     "export_all_lms_materials",
+    # course texts: material bodies, assignments, announcements, syllabus
+    "read_lms_material",
+    "get_lms_course_assignments",
+    "read_lms_assignment",
+    "get_lms_announcements",
+    "read_lms_announcement",
+    "read_lms_syllabus",
 }
 _AUTH_NAMES = {"start_auth", "get_auth_status", "logout_provider", "logout_all"}
 
@@ -153,10 +173,14 @@ def categorise_tools(all_tools: list[BaseTool]) -> dict[str, list[BaseTool]]:
 # ── Routing tools (lightweight markers) ──────────────────────────────────────
 
 _ROUTE_PREFIX = "ROUTE_TO:"
+# Custom stream event sent before each supervisor provider attempt (main._stream_graph).
+SUPERVISOR_ATTEMPT_EVENT = "supervisor_attempt"
 
 
 def _make_routing_tools() -> list[BaseTool]:
-    @tool
+    # return_direct ends the supervisor's ReAct loop at the routing marker. Without
+    # it the model was called once more after every hand-off, only to narrate it.
+    @tool(return_direct=True)
     def transfer_to_library_agent(query: str) -> str:
         """Transfer to Library Agent.
 
@@ -166,7 +190,7 @@ def _make_routing_tools() -> list[BaseTool]:
         """
         return f"{_ROUTE_PREFIX}library_agent"
 
-    @tool
+    @tool(return_direct=True)
     def transfer_to_academic_agent(query: str) -> str:
         """Transfer to Academic Agent.
 
@@ -177,13 +201,15 @@ def _make_routing_tools() -> list[BaseTool]:
         """
         return f"{_ROUTE_PREFIX}academic_agent"
 
-    @tool
+    @tool(return_direct=True)
     def transfer_to_lms_agent(query: str) -> str:
         """Transfer to LMS Agent.
 
         Use for: assignments, LMS terms, deadlines, LMS dashboard
         (학사 대시보드 - 과제 마감·시험 일정·공지 통합 조회), LMS course list (과목 목록 조회),
-        LMS materials list (강의자료 목록 조회), and LMS non-video material ZIP export
+        LMS materials list (강의자료 목록 조회), reading or summarizing a lecture material,
+        assignment description, course announcement or syllabus (강의자료 요약, 과제 설명,
+        과목 공지, 강의계획서·평가 비율), and LMS non-video material ZIP export
         (비영상 자료 ZIP 내보내기).
         Provide `query` with the user's specific request.
         """
@@ -268,8 +294,8 @@ _SUPERVISOR_PROMPT = """당신은 숭실대학교 AI 어시스턴트입니다.
 2. 도서관(library), 학사(academic), LMS 관련 전문 질문은 해당 에이전트로 전달합니다:
    - 도서관 좌석/예약/도서 → transfer_to_library_agent
    - 성적/졸업/장학/학칙 → transfer_to_academic_agent
-   - LMS 과제, 마감일, 시험 일정, 공지사항(대시보드), 강의자료 조회 및
-     비영상 자료 ZIP 내보내기(LMS 다운로드) → transfer_to_lms_agent
+   - LMS 과제, 마감일, 시험 일정, 공지사항(대시보드), 강의자료 조회·요약, 과목 공지,
+     강의계획서, 비영상 자료 ZIP 내보내기(LMS 다운로드) → transfer_to_lms_agent
 
 LMS 강의자료 내보내기 플로우 안내:
 사용자가 LMS 강의자료 다운로드나 내보내기를 요청하면 transfer_to_lms_agent로
@@ -297,6 +323,23 @@ _STANDALONE_DOMAIN_REQUEST_RE = re.compile(
     r"lms|과제|강의자료|수업자료|다운로드|학식|메뉴|식당|공지|캠퍼스|시설",
     re.IGNORECASE,
 )
+
+
+def _tool_failure_result(exc: Exception, request) -> str:
+    """Hand a tool exception to the supervisor model as the tool's error result.
+
+    MCP tools report their own failures (an unreachable site, an unknown category)
+    as error results the model reads and acts on. An exception from the call
+    itself (transport failure, rate limit) used to escape the ReAct loop and count
+    as a provider failure, which with a single provider ended the turn. The raw
+    message is not passed on because adapter errors can carry request arguments.
+    """
+    tool_name = request.tool_call.get("name", "")
+    logger.warning("[supervisor] tool %s failed: type=%s", tool_name, type(exc).__name__)
+    return (
+        f"{tool_name} 호출이 실패했습니다({type(exc).__name__}). 연결된 학교 서비스가 지금 "
+        "응답하지 않았으니 결과를 지어내지 말고, 잠시 후 다시 시도해 달라고 안내하세요."
+    )
 
 
 def _supervisor_model_messages(messages: list) -> list:
@@ -427,6 +470,10 @@ async def build_supervisor_graph(
     if all_tools is None:
         client = create_mcp_client()
         all_tools = wrap_mcp_tools_for_retry(await client.list_tools())
+        # A renamed or removed ssuMCP tool silently drops out of its agent otherwise.
+        missing = (_ACADEMIC_NAMES | _LMS_NAMES | _LIBRARY_NAMES) - {t.name for t in all_tools}
+        if missing:
+            logger.error("routed tools missing from ssuMCP: %s", ", ".join(sorted(missing)))
 
     if checkpointer is None:
         from langgraph.checkpoint.memory import MemorySaver
@@ -445,7 +492,13 @@ async def build_supervisor_graph(
     # re-compiled the identical graph on every request (and again per provider in
     # the fallback loop). Pre-building keeps the same fallback order.
     supervisor_reacts = [
-        create_agent(_llm, supervisor_tools, system_prompt=_SUPERVISOR_PROMPT) for _llm in llm_seq
+        create_agent(
+            _llm,
+            supervisor_tools,
+            system_prompt=system_message(_llm, _SUPERVISOR_PROMPT),
+            middleware=[ToolErrorMiddleware(on_error=_tool_failure_result)],
+        )
+        for _llm in llm_seq
     ]
 
     async def supervisor_node(state: SsuAgentState, config: RunnableConfig) -> dict:
@@ -455,22 +508,35 @@ async def build_supervisor_graph(
             **config,
             "tags": [*(config.get("tags") or []), "supervisor_llm"],
         }
-        input_messages = sanitize_tool_pairing(
-            sanitize_messages_for_model(
-                _supervisor_model_messages(state["messages"]),
-                request_mcp_session_id(state),
-            )
-        )
+        input_messages = [
+            # Follows create_agent's cached system prompt; never checkpointed.
+            now_message(),
+            *sanitize_tool_pairing(
+                sanitize_messages_for_model(
+                    _supervisor_model_messages(state["messages"]),
+                    request_mcp_session_id(state),
+                )
+            ),
+        ]
         input_message_count = len(input_messages)
         for idx, react in enumerate(supervisor_reacts):
+            model = llm_seq[idx]
+            label = getattr(model, "model", None) or getattr(model, "model_name", None)
+            provider = f"#{idx} {label or type(model).__name__}"
+            await adispatch_custom_event(
+                SUPERVISOR_ATTEMPT_EVENT, {"attempt": idx}, config=supervisor_config
+            )
             try:
                 result = await react.ainvoke(
                     {"messages": input_messages},
                     config=supervisor_config,
                 )
-                new_messages = sanitize_messages_for_model(
-                    result["messages"][input_message_count:],
-                    request_mcp_session_id(state),
+                log_fallback_served("supervisor", provider, idx)
+                new_messages = strip_thinking_blocks(
+                    sanitize_messages_for_model(
+                        result["messages"][input_message_count:],
+                        request_mcp_session_id(state),
+                    )
                 )
                 for msg in new_messages:
                     if isinstance(msg, AIMessage):
@@ -481,12 +547,8 @@ async def build_supervisor_graph(
             except Exception as exc:
                 # Same rationale as react_loop: surface WHY each provider failed
                 # instead of only re-raising the last one.
-                logger.warning(
-                    "[supervisor] provider #%d failed: type=%s",
-                    idx,
-                    type(exc).__name__,
-                )
-                last_exc = exc
+                log_provider_failure("supervisor", provider, exc)
+                last_exc = chain_provider_failure(exc, last_exc)
         raise last_exc or RuntimeError("All LLM providers exhausted")
 
     # Sub-agent subgraphs — embedded as nodes so interrupt() propagates correctly

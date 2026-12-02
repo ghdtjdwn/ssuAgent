@@ -152,3 +152,12 @@ def test_failure_log_fields_flatten_groups_without_messages():
     assert http_statuses == "429"
     assert secret not in exception_types
     assert secret not in http_statuses
+
+
+def test_mcp_client_identifies_itself_to_the_server():
+    from ssu_agent.mcp_client import create_mcp_client
+
+    adapter = create_mcp_client(timeout_seconds=1)
+
+    # fastmcp keeps the handshake arguments here; client_info is what the server reads.
+    assert adapter._client._session_kwargs["client_info"].name == "ssuAgent"

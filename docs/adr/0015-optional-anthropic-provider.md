@@ -10,6 +10,10 @@
 > 상태 갱신 (2026-11-09): 제목의 "임시 dev 테스트"는 도입 당시 맥락이다. provider는 여전히 선택
 > 사항이며 `ANTHROPIC_API_KEY` 유무로만 켜지고, 현재 순서와 역할은 [README](../../README.md)의
 > 아키텍처 절과 `ssu_agent/llm_factory.py`를 기준으로 한다. 아래 본문은 결정 당시 그대로 둔다.
+>
+> 상태 갱신 (2026-12-02): "키가 있을 때만 맨 앞에 추가"와 기본 모델 `claude-haiku-4-5`는
+> [ADR 0027](0027-claude-only-provider-selection.md)로 대체되었다. provider 순서는 `LLM_PROVIDERS`가 정하고
+> 기본값은 Claude(`claude-haiku-5-5`)만이다.
 
 ## 배경
 

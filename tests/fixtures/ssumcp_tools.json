@@ -1,0 +1,295 @@
+{
+ "source": "ssuMCP src/main/resources/static/.well-known/mcp/server-card.json at cc39ae0 (2026-12-02)",
+ "tools": [
+  {
+   "name": "get_today_meal",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_meal_by_date",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_dorm_weekly_meal",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "search_campus_facilities",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_library_seat_status",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "search_library_book",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_recent_notices",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "search_notices",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "list_notice_categories",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_notice_detail",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_active_notices",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_department_notices",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_auth_status",
+   "login": null,
+   "session_bound": true
+  },
+  {
+   "name": "start_auth",
+   "login": null,
+   "session_bound": true
+  },
+  {
+   "name": "logout_provider",
+   "login": null,
+   "session_bound": true
+  },
+  {
+   "name": "logout_all",
+   "login": null,
+   "session_bound": true
+  },
+  {
+   "name": "get_my_schedule",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_grades",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_chapel_info",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "check_graduation_requirements",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_scholarships",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_assignments",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_library_loans",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_meal_weekly",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_academic_calendar",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "find_academic_calendar_events",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "classify_academic_question",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "search_academic_policy_sources",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "get_academic_policy_brief",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "check_scholarship_policy",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "list_academic_policy_sources",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "evaluate_graduation_with_policy",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "simulate_gpa",
+   "login": "SAINT",
+   "session_bound": true
+  },
+  {
+   "name": "get_library_available_seats",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_room_available_seats",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_library_seat_catalog",
+   "login": null,
+   "session_bound": false
+  },
+  {
+   "name": "recommend_library_seats",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_library_seat",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "prepare_reserve_library_seat",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "prepare_cancel_library_seat",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "prepare_swap_library_seat",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "confirm_action",
+   "login": null,
+   "session_bound": true
+  },
+  {
+   "name": "wait_for_library_seat",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_library_wait_status",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "cancel_library_wait",
+   "login": "LIBRARY",
+   "session_bound": true
+  },
+  {
+   "name": "get_lms_dashboard",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_lms_terms",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_lms_courses",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_my_lms_materials",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "read_lms_material",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_lms_course_assignments",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "read_lms_assignment",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "get_lms_announcements",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "read_lms_announcement",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "read_lms_syllabus",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "prepare_lms_material_export",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "export_all_lms_materials",
+   "login": "LMS",
+   "session_bound": true
+  },
+  {
+   "name": "confirm_lms_material_export",
+   "login": "LMS",
+   "session_bound": true
+  }
+ ]
+}

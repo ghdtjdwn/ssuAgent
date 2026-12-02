@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import pytest
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from pydantic import Field
 
-from ssu_agent import config
+from ssu_agent import config, privacy
 from ssu_agent.agents.lms import (
     _LMS_LOGIN_MESSAGE,
     _LMS_SERVICE_UNAVAILABLE_MESSAGE,
@@ -15,6 +16,7 @@ from ssu_agent.agents.lms import (
     _format_lms_export_confirmation,
     build_lms_agent,
 )
+from ssu_agent.agents.react_loop import AGENT_TEXT_EVENT
 from ssu_agent.supervisor.state import SsuAgentState
 
 
@@ -375,6 +377,17 @@ def test_only_valid_lms_confirm_downloads_are_terminal(tool_name: str, content: 
     assert _format_lms_export_confirmation(tool_name, content) is None
 
 
+class _AgentText(AsyncCallbackHandler):
+    """Collects answers sent to the client as AGENT_TEXT_EVENT."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def on_custom_event(self, name, data, **kwargs) -> None:
+        if name == AGENT_TEXT_EVENT:
+            self.texts.append(data["text"])
+
+
 @pytest.mark.asyncio
 async def test_lms_agent_checkpoints_confirm_link_without_final_model_round() -> None:
     llm = _SpyLmsLLM(
@@ -396,12 +409,15 @@ async def test_lms_agent_checkpoints_confirm_link_without_final_model_round() ->
         llm=llm,
     ).compile()
 
-    result = await graph.ainvoke(_state("lms-session"))
+    sent = _AgentText()
+    result = await graph.ainvoke(_state("lms-session"), config={"callbacks": [sent]})
 
+    # The client gets the link; the checkpointed copy of an LMS result is the stand-in.
+    [text] = sent.texts
+    assert "[강의 파일 다운로드]" in text and "token=test-token" in text
     answer = result["messages"][-1]
     assert answer.name == "lms_agent"
-    assert "[강의 파일 다운로드]" in answer.content
-    assert "token=test-token" in answer.content
+    assert privacy.REDACTED_ANSWER in answer.content and "token" not in answer.content
     assert llm.bind_tools_calls == 1
 
 
@@ -445,7 +461,8 @@ async def test_lms_agent_defers_confirm_when_model_batches_it_with_export() -> N
         llm=llm,
     ).compile()
 
-    result = await graph.ainvoke(_state("lms-session"))
+    sent = _AgentText()
+    await graph.ainvoke(_state("lms-session"), config={"callbacks": [sent]})
 
     assert calls == {"export": 1, "confirm": 1}
-    assert "[강의 파일 다운로드]" in result["messages"][-1].content
+    assert "[강의 파일 다운로드]" in sent.texts[-1]

@@ -159,7 +159,6 @@ def _make_full_hitl_llm() -> _HitlLLM:
                     }
                 ],
             ),
-            AIMessage(content="도서관 에이전트에게 전달했습니다."),
             AIMessage(
                 content="",
                 tool_calls=[

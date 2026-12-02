@@ -668,3 +668,44 @@ def test_post_supervisor_ignores_route_markers_from_earlier_user_turns():
     cmd = _post_supervisor(state)
 
     assert cmd.goto is END
+
+
+@pytest.mark.asyncio
+async def test_routing_hands_off_without_a_second_supervisor_call():
+    """transfer_to_* is return_direct: one supervisor call per routed turn."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    llm = _MockLLM(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "route-1",
+                        "name": "transfer_to_academic_agent",
+                        "args": {"query": "수강신청 언제야?"},
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="수강신청은 2월이에요."),
+            AIMessage(content="supervisor called again"),
+        ]
+    )
+    graph = await build_supervisor_graph(all_tools=MOCK_TOOLS, llm=llm, checkpointer=MemorySaver())
+
+    result = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="수강신청 언제야?")],
+            "mcp_session_id": None,
+            "library_connected": False,
+            "active_agent": None,
+        },
+        config={"configurable": {"thread_id": "return-direct"}},
+    )
+
+    assert len(llm.seen_inputs) == 2  # supervisor once, then the academic agent
+    assert result["messages"][-1].content.endswith("수강신청은 2월이에요.")
+    # The current time reaches the model but never the checkpoint.
+    assert "현재 시각" in repr(llm.seen_inputs[0]) and "현재 시각" in repr(llm.seen_inputs[1])
+    assert "현재 시각" not in repr(result["messages"])

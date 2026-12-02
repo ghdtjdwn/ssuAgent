@@ -110,6 +110,18 @@ async def test_academic_agent_tags_response():
         "졸업할 수 있어?",
         "지난학기 성적은?",
         "전공 학점 몇 학점 남았어?",
+        # Requirement phrasing must not hide a personal status question.
+        "졸업하려면 몇 학점 남았어?",
+        "나 졸업하려면 몇 학점 남았어?",
+        "졸업하려면 전공 몇 학점 부족해?",
+        "졸업 가능해? 졸업하려면 뭐 더 해야 돼",
+        "졸업하려면 이번학기 성적 확인해줘",
+        "내가 졸업하려면 몇 학점 남았어?",
+        "졸업하려면 채플 몇 번 남았어?",
+        "채플 졸업하려면 몇 번 더 들어야 해?",
+        "졸업하려면 교양 몇 학점 남았지?",
+        "졸업 진단 해줘 졸업하려면",
+        "제가 졸업하려면 몇 학점 남았어요?",
     ],
 )
 def test_private_academic_intent_detection(query: str):
@@ -128,6 +140,10 @@ def test_private_academic_intent_detection(query: str):
         "내일 학사일정 알려줘",
         "졸업 학점이 몇 점이야?",
         "전공 몇 학점 들어야 해?",
+        "채플은 졸업하려면 몇 번 들어야 해?",
+        "졸업하려면 몇 학점 들어야 해?",
+        "졸업하려면 채플 몇 번 이수해야 해?",
+        "졸업하려면 교양 몇 학점 필요해?",
     ],
 )
 def test_public_academic_policy_questions_stay_public(query: str):
