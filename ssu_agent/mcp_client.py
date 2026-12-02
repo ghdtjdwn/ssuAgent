@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterable
+from importlib.metadata import version
 from typing import Any
 
 import httpx
@@ -14,7 +15,7 @@ from langchain_core.callbacks.manager import AsyncCallbackManagerForToolRun
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from mcp.shared.exceptions import MCPError
-from mcp.types import CONNECTION_CLOSED
+from mcp.types import CONNECTION_CLOSED, Implementation
 from pydantic import PrivateAttr
 
 from ssu_agent import config
@@ -55,6 +56,9 @@ def create_mcp_client(*, timeout_seconds: float | None = None) -> MCPAdapter:
         Client(
             StreamableHttpTransport(config.SSUMCP_URL),
             name="ssuMCP",
+            # Without this the server sees fastmcp's default name and cannot tell this
+            # service's calls apart from any other fastmcp client in its usage metrics.
+            client_info=Implementation(name="ssuAgent", version=version("ssu-agent")),
             timeout=timeout_seconds,
             init_timeout=timeout_seconds,
         )
