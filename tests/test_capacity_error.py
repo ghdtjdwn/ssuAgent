@@ -33,3 +33,27 @@ def test_detects_status_code_429() -> None:
 def test_ignores_ordinary_error() -> None:
     assert main._is_capacity_error(ValueError("bad input")) is False
     assert main._is_capacity_error(KeyError("missing")) is False
+
+
+def test_rate_limit_on_an_earlier_provider_survives_a_later_non_capacity_failure():
+    """Fallback loops re-raise the last provider error; the chain must keep earlier ones."""
+    from ssu_agent.llm_factory import chain_provider_failure
+
+    class GoogleRateLimitError(Exception):
+        pass
+
+    last = chain_provider_failure(LookupError("model unavailable"), GoogleRateLimitError("quota"))
+    assert main._is_capacity_error(last) is True
+
+    plain = chain_provider_failure(LookupError("model unavailable"), ValueError("bad request"))
+    assert main._is_capacity_error(plain) is False
+
+
+def test_chaining_keeps_an_explicit_cause():
+    from ssu_agent.llm_factory import chain_provider_failure
+
+    inner = ValueError("inner")
+    try:
+        raise RuntimeError("outer") from inner
+    except RuntimeError as exc:
+        assert chain_provider_failure(exc, KeyError("previous")).__cause__ is inner
