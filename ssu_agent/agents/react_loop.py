@@ -34,6 +34,7 @@ from ssu_agent.agents.auth_guard import (
     sanitize_tool_result_for_model,
     session_bound_tool_names,
 )
+from ssu_agent.llm_factory import chain_provider_failure
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
 from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing, tool_result_to_text
 
@@ -484,6 +485,6 @@ async def run_react_loop(
                 provider,
                 type(exc).__name__,
             )
-            last_exc = exc
+            last_exc = chain_provider_failure(exc, last_exc)
 
     raise last_exc or RuntimeError("All LLM providers exhausted")

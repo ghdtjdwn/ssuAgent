@@ -72,7 +72,7 @@ from ssu_agent.agents.auth_guard import (
 from ssu_agent.agents.library import build_library_agent
 from ssu_agent.agents.lms import build_lms_agent
 from ssu_agent.agents.react_loop import drop_routing_messages, latest_turn_messages
-from ssu_agent.llm_factory import get_llm_sequence
+from ssu_agent.llm_factory import chain_provider_failure, get_llm_sequence
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
 from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing
 
@@ -486,7 +486,7 @@ async def build_supervisor_graph(
                     idx,
                     type(exc).__name__,
                 )
-                last_exc = exc
+                last_exc = chain_provider_failure(exc, last_exc)
         raise last_exc or RuntimeError("All LLM providers exhausted")
 
     # Sub-agent subgraphs — embedded as nodes so interrupt() propagates correctly

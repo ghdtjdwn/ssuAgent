@@ -34,6 +34,19 @@ from langchain_core.language_models import BaseChatModel
 from ssu_agent import config
 
 
+def chain_provider_failure(exc: Exception, previous: Exception | None) -> Exception:
+    """Link a provider failure to the one before it.
+
+    The fallback loops re-raise only the last provider's error, so a rate limit on
+    an earlier provider followed by e.g. a 404 on the last one reached the client
+    as a generic failure. Chaining keeps the whole history visible to
+    main._is_capacity_error, which walks __cause__.
+    """
+    if previous is not None and exc.__cause__ is None:
+        exc.__cause__ = previous
+    return exc
+
+
 def get_llm_sequence() -> list[BaseChatModel]:
     """Return LLMs in priority order for per-request fallback loops."""
     llms: list[BaseChatModel] = []
