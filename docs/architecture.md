@@ -25,7 +25,7 @@ FastAPI lifespan이 PostgreSQL connection pool, LangGraph `AsyncPostgresSaver`, 
 
 Supervisor는 공개 campus 도구를 직접 처리하거나 route marker를 통해 Academic, Library, LMS subgraph로 전환한다. 각 subgraph는 동적으로 로드한 MCP 도구를 사용하며 transport 종료·일시적 502/503/504에는 한 번만 재연결해 재시도한다. 모델에는 MCP session 원문과 내부 인증 안내를 노출하지 않는다.
 
-LLM sequence는 설정된 provider만 Anthropic(선택) → Groq → Gemini → OpenRouter 순서로 구성한다. agent의 수동 tool loop가 provider 실패 시 다음 모델로 넘어가며, 모든 키가 없으면 시작 가능한 agent를 만들지 않고 명시적으로 실패한다([ADR 0015](adr/0015-optional-anthropic-provider.md)).
+LLM sequence는 `LLM_PROVIDERS`에 적은 provider를 그 순서로 구성한다. 기본값은 Claude만 쓰고, `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter chain이 돌아온다. agent의 수동 tool loop가 provider 실패 시 다음 모델로 넘어가며, 사용할 provider가 하나도 없으면 시작 가능한 agent를 만들지 않고 명시적으로 실패한다([ADR 0027](adr/0027-claude-only-provider-selection.md)).
 
 ## SSE와 HITL
 

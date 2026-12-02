@@ -94,6 +94,37 @@ def _content_has_text(content: object) -> bool:
     return bool(content)
 
 
+_THINKING_BLOCK_TYPES = {"thinking", "redacted_thinking"}
+
+
+def strip_thinking_blocks(messages: list) -> list:
+    """Drop Claude thinking blocks from messages about to be checkpointed.
+
+    Thinking blocks stay valid only while every message before them is replayed
+    unchanged, but later turns rebuild model input from a trimmed view of the
+    checkpoint (latest_turn_messages, drop_routing_messages). Persisting completed
+    turns without them keeps that history consistent for Claude, and keeps
+    fallback providers from receiving Anthropic-only content blocks. Tool loops
+    still pass the blocks back unchanged within the request that produced them.
+    """
+    stripped: list = []
+    for message in messages:
+        if isinstance(message, AIMessage) and isinstance(message.content, list):
+            content = [
+                block
+                for block in message.content
+                if not (isinstance(block, dict) and block.get("type") in _THINKING_BLOCK_TYPES)
+            ]
+            if len(content) != len(message.content):
+                if not content and not message.tool_calls:
+                    # A reply that was only thinking would replay as an empty
+                    # assistant turn, which the API rejects.
+                    continue
+                message = message.model_copy(update={"content": content or ""})
+        stripped.append(message)
+    return stripped
+
+
 def sanitize_tool_pairing(messages: list) -> list:
     """Return an Anthropic-valid copy of an LLM message history.
 

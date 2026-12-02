@@ -11,7 +11,24 @@ GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
 ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
-ANTHROPIC_MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5").strip()
+ANTHROPIC_MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
+# output_config.effort for ANTHROPIC_MODEL. Empty sends no effort (and no thinking
+# setting), which models without effort support such as claude-haiku-4-5 require.
+ANTHROPIC_EFFORT: str = os.getenv("ANTHROPIC_EFFORT", "low").strip().lower()
+# Second Claude model tried after ANTHROPIC_MODEL with the same key, so an overload
+# or rate limit on one model's capacity pool does not fail the turn. Empty disables.
+ANTHROPIC_FALLBACK_MODEL: str = os.getenv("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-5-5").strip()
+
+# Ordered, comma-separated provider sequence for the per-agent fallback loops
+# (ADR 0027). Default is Claude only; "anthropic,groq,gemini,openrouter" restores
+# the multi-provider chain. llm_factory rejects unknown names.
+LLM_PROVIDERS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        name.strip().lower()
+        for name in os.getenv("LLM_PROVIDERS", "anthropic").split(",")
+        if name.strip()
+    )
+)
 DATABASE_URL: str = os.getenv(
     "DATABASE_URL",
     "postgresql://ssuai:dev@localhost:5432/ssuai",
@@ -45,6 +62,11 @@ AGENT_API_KEY_REQUIRED: bool = os.getenv("AGENT_API_KEY_REQUIRED", "false").stri
 # Mirrors ssuMCP ADR 0061: these endpoints fan out to paid LLM providers, so an
 # unauthenticated request flood is a cost-exhaustion / DoS vector.
 AGENT_RATE_LIMIT: str = os.getenv("AGENT_RATE_LIMIT", "30/minute").strip()
+
+# Upper bound for one streamed turn, below the web proxy's 60s cut. A turn still
+# running then (for example a provider fallback re-running a slow tool loop) is
+# cancelled and answered with the capacity message.
+AGENT_TURN_DEADLINE_SECONDS: float = float(os.getenv("AGENT_TURN_DEADLINE_SECONDS", "50"))
 
 # Request boundary limits. The byte cap is enforced before JSON decoding; the
 # character cap remains a model-cost guard after decoding.

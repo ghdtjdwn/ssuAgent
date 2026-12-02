@@ -45,7 +45,9 @@ browser
   live MCP bearer capability stays in request context and is not checkpointed.
 - Library writes interrupt after `prepare_*` and resume with `confirm_action` only after explicit
   approval in ssuAI.
-- Only configured providers join the Anthropic → Groq → Gemini → OpenRouter sequence. Each agent's
+- `LLM_PROVIDERS` sets which providers are tried, in order. The default is Claude only
+  (`claude-haiku-5-5`); `anthropic,groq,gemini,openrouter` restores the Anthropic → Groq → Gemini →
+  OpenRouter fallback chain ([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)). Each agent's
   manual `bind_tools` loop controls provider-specific tool-call differences and fallback. Groq uses
   `ChatGroq` instead of the generic `ChatOpenAI` wrapper for tool-call content compatibility.
   Pricing, model availability, and organization quotas are external runtime constraints; this order

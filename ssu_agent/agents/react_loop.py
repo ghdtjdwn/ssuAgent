@@ -34,7 +34,12 @@ from ssu_agent.agents.auth_guard import (
     sanitize_tool_result_for_model,
     session_bound_tool_names,
 )
-from ssu_agent.llm_factory import chain_provider_failure
+from ssu_agent.llm_factory import (
+    chain_provider_failure,
+    log_fallback_served,
+    log_provider_failure,
+    system_message,
+)
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
 from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing, tool_result_to_text
 
@@ -300,15 +305,17 @@ async def run_react_loop(
     private_tool_calls_used = 0
 
     last_exc: Exception | None = None
-    for _llm in llm_seq:
+    for position, _llm in enumerate(llm_seq):
         provider = _provider_label(_llm)
         try:
             llm_with_tools = _llm.bind_tools(tools)
-            history = list(input_messages)
+            history = [system_message(_llm, system_prompt), *input_messages[1:]]
 
             for turn in range(_MAX_TOOL_TURNS):
                 turn_started = time.perf_counter()
                 response = await llm_with_tools.ainvoke(history, config=config)
+                if turn == 0:
+                    log_fallback_served(tag, provider, position)
                 history.append(response)
 
                 if not response.tool_calls:
@@ -479,12 +486,7 @@ async def run_react_loop(
             # Log every provider failure — the fallback used to swallow all but
             # the last exception, hiding WHY the earlier (preferred) providers
             # failed when diagnosing quota/schema errors in prod.
-            logger.warning(
-                "[%s] provider=%s failed: type=%s",
-                tag,
-                provider,
-                type(exc).__name__,
-            )
+            log_provider_failure(tag, provider, exc)
             last_exc = chain_provider_failure(exc, last_exc)
 
     raise last_exc or RuntimeError("All LLM providers exhausted")

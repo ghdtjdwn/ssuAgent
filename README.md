@@ -44,7 +44,9 @@ browser
   요청 실행 context에만 두고 checkpoint에는 저장하지 않는다.
 - 도서관 write는 `prepare_*` 결과에서 graph를 interrupt하고, ssuAI의 명시적 승인 이후에만
   `confirm_action`으로 재개한다.
-- 설정된 provider만 Anthropic → Groq → Gemini → OpenRouter 순서로 시도한다. 각 agent의 수동
+- `LLM_PROVIDERS`가 정한 provider를 그 순서로 시도한다. 기본값은 Claude(`claude-haiku-5-5`)만
+  쓰고, `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter
+  fallback chain이 돌아온다([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)). 각 agent의 수동
   `bind_tools` loop가 provider별 tool-call 차이와 fallback을 통제한다. Groq는 tool-call turn의
   content 호환성 때문에 범용 `ChatOpenAI` 대신 `ChatGroq`를 사용한다. 가격·모델 제공 여부·조직별
   한도는 외부 runtime constraint이며, 이 순서는 비용이나 정확도 우위를 뜻하지 않는다.
