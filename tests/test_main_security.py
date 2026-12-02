@@ -8,6 +8,8 @@ lifespan (which opens a real Postgres pool) does not run.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -137,8 +139,17 @@ def client(monkeypatch: pytest.MonkeyPatch, owner_pool: _FakeOwnerPool) -> TestC
     # Disable per-IP rate limiting by default so functional tests are not
     # throttled; the dedicated rate-limit test re-enables it.
     monkeypatch.setattr(main.limiter, "enabled", False)
+    # The usage ledger has its own tests (test_usage*.py); here every turn is admitted
+    # and nothing is recorded, and /agent/resume sees a pending approval.
+    monkeypatch.setattr(main.usage, "admit_turn", _admit_everything)
+    monkeypatch.setattr(main.usage, "record_in_background", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "_graph", _FakeResumeGraph())
     # Bare TestClient: no `with`, so lifespan/Postgres pool is never opened.
     return TestClient(main.app)
+
+
+async def _admit_everything(pool, ref, day=None):
+    return None
 
 
 def _post_stream(client: TestClient, headers: dict | None = None):
@@ -152,6 +163,10 @@ def _post_stream(client: TestClient, headers: dict | None = None):
 class _FakeResumeGraph:
     async def aupdate_state(self, config: dict, values: dict):
         raise AssertionError("resume must not call aupdate_state before Command(resume=...)")
+
+    async def aget_state(self, config: dict):
+        pending = SimpleNamespace(interrupts=(SimpleNamespace(value={"action_id": 1}),))
+        return SimpleNamespace(tasks=(pending,))
 
 
 # ── Local no-key mode and production fail-closed startup ───────────────────────

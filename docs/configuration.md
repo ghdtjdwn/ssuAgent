@@ -50,6 +50,44 @@ provider 중 키가 없는 것은 경고 로그를 남기고 건너뛴다. 그 �
 `AGENT_API_KEY`로 서명하고, agent는 서명을 검증한 identity만 rate-limit key로 사용한다. thread owner는
 principal과 legacy MCP session 모두 원문 대신 digest를 저장한다.
 
+## 로그인 게이트와 사용량 한도
+
+[ADR 0028](adr/0028-usage-ledger-limits-and-login-gate.md)의 설정이다. 비밀값은 `NAME` 대신 파일
+경로를 담은 `NAME_FILE`로 줄 수 있다.
+
+| 변수 | 기본값 | 역할 |
+| --- | --- | --- |
+| `AGENT_REQUIRE_PRINCIPAL` | `false` | `true`면 `/agent/stream`, `/agent/resume`, `DELETE /agent/threads/*`가 principal 없는 요청을 `401 login_required`로 거절한다. health·ready는 영향 없음 |
+| `USAGE_HMAC_KEY` (secret) | 비어 있음 | 사용자 가명 `user_ref`와 thread owner digest의 HMAC 키. 게이트를 켜려면 필수. 없으면 사용자별 한도는 꺼지고 전체 한도만 동작 |
+| `USAGE_USER_DAILY_USD` | `0.50` | 사용자 하루(한국 시간) 비용 한도 |
+| `USAGE_USER_DAILY_TURNS` | `400` | 사용자 하루 대화 턴 한도. 요금표가 틀려도 동작하는 독립 상한 |
+| `USAGE_GLOBAL_DAILY_USD` | `10` | 서비스 전체 하루 비용 한도. 넘으면 그날 채팅을 멈춤 |
+| `USAGE_ALERT_USER_USD` / `USAGE_ALERT_USER_TURNS` | `0.15` / `150` | 사용자 1단계 사용량 알림 기준. 2단계는 한도 도달 |
+| `USAGE_ALERT_GLOBAL_USD` | `3` | 서비스 전체 1단계 알림 기준. 2단계는 전체 한도 |
+| `USAGE_RETENTION_DAYS` | `90` | `agent_usage_daily` 보존 기간 |
+| `AGENT_MAX_CONCURRENT_TURNS` | `18` | 서비스 전체 동시 실행 턴 상한. 18 × 턴 최대 약 $0.27 ≈ $4.9가 서비스 한도를 넘을 수 있는 최대치. 넘으면 `SERVICE_BUSY` 안내 |
+| `AGENT_TURN_MAX_USD` | `0.15` | 턴 하나의 비용 상한. 넘으면 그 턴을 멈추고 `TURN_BUDGET` 안내 |
+| `DISCORD_WEBHOOK_URL` (secret) | 비어 있음 | 사용량 알림 webhook. 로그에 남기지 않으며 비어 있으면 알림만 꺼짐 |
+
+새 대화 턴은 입장할 때 원자적으로 세고 한도를 판정한다. 넘으면 `error`(code `USAGE_LIMIT`)와 `done` SSE가
+나간다. 같은 사용자(또는 비로그인 호출자)의 턴은 한 번에 하나만 실행되며(`TURN_IN_PROGRESS`), 입장 판정을
+저장하지 못하면 턴을 실행하지 않는다. 그래서 사용자 한도는 실행 중인 턴 하나(최대 약 $0.27)만큼, 서비스
+한도는 동시 턴 수 × 턴 최대 비용(약 $4.9)만큼만 넘을 수 있다(ADR 0028 결정 7). 이미 준비된 도서관 작업의 승인·취소(`/agent/resume`)는 한도와
+무관하게 끝낼 수 있고, 대기 중인 승인이 없으면 `409 no_pending_action`이다.
+
+게이트를 켜려면 `USAGE_HMAC_KEY`(32자 이상)와 `AGENT_API_KEY`가 필요하다. 한도·알림 값은 양수여야 하고
+알림 값은 한도보다 작아야 한다. 어긋나면 startup에서 실패한다. `user_ref`는 가명정보다. 키는 DB 백업과
+다른 곳에 두고, 잃거나 바꾸면 그 키로 묶인 대화를 소유자도 열 수 없다.
+
+사용자 조회는 ssu-agent 컨테이너 안에서 다음 명령으로 한다. 출력과 저장 어디에도 학번이 남지 않는다.
+
+```bash
+python -m ssu_agent.usage top            # 오늘 사용량 상위 ref
+python -m ssu_agent.usage show u:<ref>   # 알림에 나온 ref의 최근 7일
+python -m ssu_agent.usage whois          # 의심 학번을 입력받아 ref 계산(입력은 화면에 표시되지 않음)
+python -m ssu_agent.usage test-alert     # webhook 연결 확인
+```
+
 ## 대화 데이터 수명
 
 | 변수 | 기본값 | 역할 |

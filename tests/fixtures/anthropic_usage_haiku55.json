@@ -1,0 +1,53 @@
+{
+  "recorded": "2026-12-02, langchain-anthropic 1.7.12, one ainvoke then one astream of the same prompt (cache write, then cache read)",
+  "model": "claude-haiku-5-5",
+  "nonstream": {
+    "raw_usage": {
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 3408
+      },
+      "cache_creation_input_tokens": 3408,
+      "cache_read_input_tokens": 0,
+      "inference_geo": "global",
+      "input_tokens": 4,
+      "output_tokens": 9,
+      "output_tokens_details": {
+        "thinking_tokens": 0
+      },
+      "server_tool_use": null,
+      "service_tier": "standard",
+      "speed": "standard"
+    },
+    "usage_metadata": {
+      "input_tokens": 3412,
+      "output_tokens": 9,
+      "total_tokens": 3421,
+      "input_token_details": {
+        "cache_read": 0,
+        "cache_creation": 0,
+        "ephemeral_5m_input_tokens": 3408,
+        "ephemeral_1h_input_tokens": 0
+      },
+      "output_token_details": {
+        "reasoning": 0
+      }
+    },
+    "model_name": "claude-haiku-5-5"
+  },
+  "stream": {
+    "usage_metadata": {
+      "input_tokens": 3412,
+      "output_tokens": 9,
+      "total_tokens": 3421,
+      "input_token_details": {
+        "cache_creation": 0,
+        "cache_read": 3408
+      },
+      "output_token_details": {
+        "reasoning": 0
+      }
+    },
+    "model_name": "claude-haiku-5-5"
+  }
+}
