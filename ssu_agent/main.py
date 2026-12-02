@@ -96,7 +96,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ssu_agent import config
 from ssu_agent.agents.auth_guard import contains_internal_auth_guidance
 from ssu_agent.mcp_client import create_mcp_client, mcp_failure_log_fields
-from ssu_agent.supervisor.graph import build_supervisor_graph
+from ssu_agent.supervisor.graph import SUPERVISOR_ATTEMPT_EVENT, build_supervisor_graph
 from ssu_agent.supervisor.state import bind_request_mcp_session_id
 
 # uvicorn does not attach a handler to the root logger, so ssu_agent's INFO-level
@@ -941,6 +941,7 @@ def _extract_interrupt(chunk: object) -> dict | None:
 
 _CAPACITY_SIGNALS = (
     "exhausted",
+    "overloaded",
     "rate limit",
     "rate-limit",
     "ratelimit",
@@ -963,7 +964,7 @@ def _is_capacity_error(exc: BaseException) -> bool:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         name = type(current).__name__.lower()
-        if "ratelimit" in name or getattr(current, "status_code", None) == 429:
+        if "ratelimit" in name or getattr(current, "status_code", None) in {429, 529}:
             return True
         if any(sig in str(current).lower() for sig in _CAPACITY_SIGNALS):
             return True
@@ -1048,6 +1049,32 @@ async def _request_scoped_graph_events(
             yield event
 
 
+def _turn_deadline() -> float:
+    # Module-level because _stream_graph's `config` parameter shadows the module.
+    return asyncio.get_running_loop().time() + config.AGENT_TURN_DEADLINE_SECONDS
+
+
+async def _until_deadline(events, deadline: float):
+    """Pass graph events through until the turn deadline, then cancel the graph.
+
+    Provider fallback re-runs a whole agent loop, tools included, and the httpx
+    timeout bounds only a stalled stream, not a slow one. The deadline is the only
+    per-turn bound: past it the graph is cancelled in place, as a proxy disconnect
+    would, and the client gets the capacity message instead of a cut stream. The
+    timeout wraps only the wait for the next event, never a yield to the client.
+    """
+    try:
+        while True:
+            async with asyncio.timeout_at(deadline):
+                try:
+                    event = await anext(events)
+                except StopAsyncIteration:
+                    return
+            yield event
+    finally:
+        await events.aclose()
+
+
 async def _stream_graph(
     input_data: dict | object,
     config: dict,
@@ -1067,14 +1094,26 @@ async def _stream_graph(
     # only the final no-tool answer is flushed at the end of the turn.
     subagent_buf = ""
     supervisor_routed = False
-    handoff_emitted = False
+    # Agent most recently announced to the client; a fallback attempt that routes
+    # elsewhere announces its own agent instead of keeping a stale one.
+    handoff_agent: str | None = None
     suppress_chain_start_handoff = _is_resume_stream_input(input_data)
+    deadline = _turn_deadline()
     try:
-        async for event in _request_scoped_graph_events(input_data, config, mcp_session_id):
+        async for event in _until_deadline(
+            _request_scoped_graph_events(input_data, config, mcp_session_id), deadline
+        ):
             etype = event.get("event", "")
             name = event.get("name", "")
 
-            if etype == "on_chat_model_start":
+            if etype == "on_custom_event" and name == SUPERVISOR_ATTEMPT_EVENT:
+                # A provider fallback restarts the supervisor: state from the failed
+                # attempt (a routing decision it never completed, held narration) must
+                # not hide the new attempt's direct answer.
+                supervisor_routed = False
+                supervisor_buf = ""
+
+            elif etype == "on_chat_model_start":
                 if "supervisor_llm" in (event.get("tags") or []):
                     supervisor_buf = ""
                 else:
@@ -1113,23 +1152,21 @@ async def _stream_graph(
                     subagent_buf = ""
 
             elif etype == "on_chain_start":
-                if (
-                    name in _AGENT_NODE_NAMES
-                    and not handoff_emitted
-                    and not suppress_chain_start_handoff
-                ):
+                if name in _AGENT_NODE_NAMES and not suppress_chain_start_handoff:
                     supervisor_routed = True
                     supervisor_buf = ""
-                    handoff_emitted = True
-                    yield _sse(_handoff_payload(name.replace("_agent", "")))
+                    agent = name.replace("_agent", "")
+                    if agent != handoff_agent:
+                        handoff_agent = agent
+                        yield _sse(_handoff_payload(agent))
 
             elif etype == "on_tool_start":
                 if name.startswith("transfer_to_"):
                     supervisor_routed = True
                     supervisor_buf = ""  # drop the supervisor's hand-off narration
                     agent = name.replace("transfer_to_", "").replace("_agent", "")
-                    if not handoff_emitted:
-                        handoff_emitted = True
+                    if agent != handoff_agent:
+                        handoff_agent = agent
                         yield _sse(_handoff_payload(agent))
                 else:
                     subagent_buf = ""  # drop the sub-agent's pre-tool narration
@@ -1191,7 +1228,7 @@ async def _stream_graph(
         # understand it is a capacity limit, not a crash. Message deliberately does not
         # say "무료" (free) — it must stay accurate whichever provider tier is active.
         # Message is still a fixed string — no exception detail is leaked.
-        if _is_capacity_error(exc):
+        if isinstance(exc, TimeoutError) or _is_capacity_error(exc):
             message = "지금 AI 요청이 많아 잠시 처리가 어려워요. 잠시 후 다시 시도해 주세요."
         else:
             message = "처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."

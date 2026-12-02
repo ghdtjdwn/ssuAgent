@@ -14,7 +14,12 @@ import json
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from ssu_agent.tool_results import content_to_text, sanitize_tool_pairing, tool_result_to_text
+from ssu_agent.tool_results import (
+    content_to_text,
+    sanitize_tool_pairing,
+    strip_thinking_blocks,
+    tool_result_to_text,
+)
 
 
 def test_str_passthrough():
@@ -150,3 +155,29 @@ def test_sanitize_tool_pairing_prod_failure_shape():
     sanitized = sanitize_tool_pairing([ai, valid_result, orphan_result])
 
     assert sanitized == [ai, valid_result]
+
+
+def test_strip_thinking_blocks_keeps_text_and_tool_calls():
+    tool_call = {"name": "get_today_meal", "args": {}, "id": "call-1", "type": "tool_call"}
+    thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
+    messages = [
+        HumanMessage(content="오늘 학식?"),
+        AIMessage(content=[thinking, {"type": "tool_use", "id": "call-1"}], tool_calls=[tool_call]),
+        AIMessage(
+            content=[{"type": "redacted_thinking", "data": "x"}, {"type": "text", "text": "메뉴"}]
+        ),
+        AIMessage(content=[thinking]),
+        AIMessage(content="plain"),
+    ]
+
+    stripped = strip_thinking_blocks(messages)
+
+    assert stripped[0] is messages[0]
+    assert stripped[1].content == [{"type": "tool_use", "id": "call-1"}]
+    assert stripped[1].tool_calls == messages[1].tool_calls
+    assert stripped[2].content == [{"type": "text", "text": "메뉴"}]
+    # The thinking-only reply is dropped rather than kept as an empty assistant turn.
+    assert len(stripped) == 4
+    assert stripped[3] is messages[4]
+    # The originals stay intact for the tool loop that produced them.
+    assert messages[1].content[0] == thinking

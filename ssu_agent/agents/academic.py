@@ -40,17 +40,16 @@ _SYSTEM_PROMPT_BASE = """당신은 숭실대학교 학사 정보 전문 AI 어�
 - 장학금 조회 및 장학 정책 검색
 - 공식 학칙·졸업·장학 출처 기반 근거 제시
 
-정책 답변 시 반드시 공식 출처(search_academic_policy_sources 또는
-get_academic_policy_brief)를 조회하여 근거를 포함하세요.
-추측이나 일반 지식으로 답하지 마세요.
+학칙·졸업·장학 같은 정책 질문은 공식 출처(search_academic_policy_sources 또는
+get_academic_policy_brief)를 조회해 그 근거로 답하세요. 학교 규정은 개정되므로 일반 지식만으로
+답하면 틀릴 수 있고, 조회한 근거에 없는 내용은 확인되지 않았다고 말하세요.
 
-대화 규칙: 가장 최근 사용자 메시지의 학사 요청만 답하세요. 이전 턴에서 이미 답한 식단·도서관
-등의 요청을 다시 정리하거나 담당 범위가 아니라고 언급하지 마세요.
+가장 최근 사용자 메시지의 학사 요청에 답하세요. 이전 턴에서 이미 답한 식단·도서관 등의 요청은
+다시 정리하거나 담당 범위가 아니라고 언급하지 않습니다.
 
-효율 규칙(중요): 질문에 맞는 도구를 최소 횟수로 호출하세요. 졸업 요건처럼
-복합 판단이 필요하면 evaluate_graduation_with_policy 같은 복합 도구를 우선 1회
-호출하고, 필요한 도구가 여러 개면 한 번에 함께 호출하세요(병렬 실행됨). 같은
-도구를 반복 호출하거나 결과가 나온 뒤 불필요하게 재확인하지 마세요."""
+도구 사용: 졸업 요건처럼 복합 판단이 필요하면 evaluate_graduation_with_policy 같은 복합 도구를
+우선 쓰고, 서로 독립인 도구는 한 번에 함께 호출하세요(병렬 실행됨). 답변은 60초 안에 사용자에게
+도착해야 하므로 이미 받은 결과를 같은 도구로 다시 확인하지 마세요."""
 
 _ACADEMIC_LOGIN_MESSAGE = (
     "개인별로 남은 졸업 요건과 성적·학점 현황은 u-SAINT 연결 후 확인할 수 있어요. "
@@ -96,6 +95,11 @@ _PUBLIC_POLICY_RE = re.compile(
     r"계산법|산정(?:법|방식)|(?:일반적인?|공통)\s*(?:기준|요건)|기준|규정|정책|방법|뜻",
     re.IGNORECASE,
 )
+# "…하려면 몇 번/몇 학점 들어야·이수해야 해?" asks what a rule requires. It counts
+# as public only without any status word: "남았/부족/더/확인해" make it personal, and
+# an ambiguous question stays private (a connect prompt is the safe mistake).
+_GENERAL_REQUIREMENT_RE = re.compile(r"하려면.{0,16}몇.{0,8}(?:들어야|이수해야|필요)")
+_PERSONAL_STATUS_RE = re.compile(r"남았|남은|부족|현황|가능|진단|확인|조회|보여|알려|계산|더")
 _PUBLIC_ACADEMIC_REQUEST_RE = re.compile(r"학사\s*일정|학사일정|캘린더|달력", re.IGNORECASE)
 
 
@@ -115,6 +119,12 @@ def _requires_private_academic_data(text: str) -> bool:
     compact = re.sub(r"\s+", "", text).lower()
     has_personal_subject = bool(_PERSONAL_SUBJECT_RE.search(text))
     if not has_personal_subject and _PUBLIC_POLICY_RE.search(text):
+        return False
+    if (
+        not has_personal_subject
+        and _GENERAL_REQUIREMENT_RE.search(compact)
+        and not _PERSONAL_STATUS_RE.search(compact)
+    ):
         return False
     return bool(has_personal_subject or _PERSONAL_LOOKUP_RE.search(compact))
 
@@ -168,14 +178,15 @@ def _build_academic_prompt(authenticated: bool) -> str:
             "보여주거나 직접 알려 달라고 요청하지 마세요."
         )
     else:
-        # No auth session: personal-data tools would only fail (and start_auth
-        # here just burns turns/latency). Answer directly with a login nudge.
+        # No auth session: tools_for_model already hides the private tools. Public
+        # policy questions still need the public tools; a prompt that said "only
+        # give the login notice" made Claude skip them (재수강 성적 상한 misfire).
         prompt += (
-            "\n\n[인증 세션 없음] 개인 데이터가 필요한 도구(get_my_grades, "
-            "check_graduation_requirements, simulate_gpa, get_my_schedule, "
-            "get_my_chapel_info, get_my_scholarships)나 start_auth를 호출하지 마세요. "
-            "공식 출처 검색 같은 공개 도구만 쓰고, 개인 정보는 'u-SAINT 연결(로그인) 후 "
-            "확인할 수 있다'고 안내만 하세요."
+            "\n\n[u-SAINT 연결 없음] 이번 요청에서는 학생 개인 기록을 조회하는 도구를 쓸 수 "
+            "없습니다. 학칙·졸업·장학 기준이나 학사일정처럼 특정 학생의 기록이 필요 없는 질문은 "
+            "공개 도구로 조회해 끝까지 답하세요. 답이 본인의 성적·이수 현황 같은 개인 기록에 "
+            "달려 있을 때만, 그 부분은 화면 상단의 ‘연결’에서 u-SAINT를 연결한 뒤 확인할 수 "
+            "있다고 덧붙이세요. 학번·비밀번호 같은 로그인 정보는 채팅으로 요청하지 마세요."
         )
     return prompt
 

@@ -3,6 +3,10 @@
 ## Status
 Accepted (2026-06-15)
 
+> 상태 갱신 (2026-12-02): 키가 있는 provider를 모두 시도하던 구성은 [ADR 0027](0027-claude-only-provider-selection.md)의
+> `LLM_PROVIDERS` 설정으로 대체되었다. 기본값은 Claude만 쓰며, agent별 fallback loop는 그대로다. 아래 본문은
+> 결정 당시 그대로 둔다.
+
 ## 배경
 
 ssuAgent는 초기에 `ChatGoogleGenerativeAI(model="gemini-2.5-flash")` 단일 모델만 사용했다.
