@@ -29,3 +29,4 @@ ssuAgent의 아키텍처 결정 기록이다. 번호는 작성 순서이며 0002
 | [0025](0025-mcp-sdk-2-langchain-mcp.md) | MCP SDK 2.x와 `langchain.mcp`로 전환 | 2026-11-29 | Accepted | 유지보수 종료된 `langchain-mcp-adapters`를 `langchain[mcp]`로 교체, `httpx2` 예외도 재시도 분류 |
 | [0026](0026-configurable-groq-openrouter-models.md) | Groq·OpenRouter 모델을 설정값으로 분리 | 2026-12-02 | Accepted | 제거된 Groq·OpenRouter 모델 id를 `openai/gpt-oss-120b`, `openrouter/free`로 교체하고 `GROQ_MODEL`/`OPENROUTER_MODEL` 환경 변수로 변경 가능하게 함 |
 | [0027](0027-claude-only-provider-selection.md) | Claude 단독 운영과 provider 선택 설정 | 2026-12-02 | Accepted | `LLM_PROVIDERS`(기본 `anthropic`)로 provider 순서를 고르고, 기본 모델을 effort low의 `claude-haiku-5-5`로 바꾸며, 학사 비인증 prompt와 Claude prompt caching을 live eval로 검증 |
+| [0028](0028-usage-ledger-limits-and-login-gate.md) | 사용자별 LLM 사용량 기록, 일일 한도, 로그인 게이트 | 2026-12-02 | Accepted | HMAC 가명 `user_ref`로 한국 날짜별 사용량을 저장(90일)하고 사용자·전체 일일 한도와 Discord 사용량 알림을 두며, `AGENT_REQUIRE_PRINCIPAL`로 로그인 사용자만 채팅하게 함 |

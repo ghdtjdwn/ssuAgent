@@ -92,3 +92,43 @@ AGENT_CAPABILITY_SCRUB_MAX_ROWS: int = int(os.getenv("AGENT_CAPABILITY_SCRUB_MAX
 
 # psycopg AsyncConnectionPool ceiling for LangGraph checkpointer traffic.
 AGENT_PG_POOL_MAX_SIZE: int = int(os.getenv("AGENT_PG_POOL_MAX_SIZE", "5"))
+
+
+def _secret(name: str) -> str:
+    """Read a secret from NAME or from the file named by NAME_FILE (compose secrets)."""
+    path = os.getenv(f"{name}_FILE", "").strip()
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.getenv(name, "").strip()
+
+
+# Login gate (ADR 0028). When true, /agent/* routes that run a model or expose a
+# thread refuse a request without a proxy-supplied principal. Off by default.
+AGENT_REQUIRE_PRINCIPAL: bool = os.getenv("AGENT_REQUIRE_PRINCIPAL", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+# Keyed pseudonym for a principal: the usage ledger ref and the thread owner digest.
+# Student ids are 8 digits, so an unkeyed hash is reversible by enumeration.
+USAGE_HMAC_KEY: str = _secret("USAGE_HMAC_KEY")
+
+# Daily limits per Asia/Seoul calendar day, checked before a turn runs.
+USAGE_USER_DAILY_USD: float = float(os.getenv("USAGE_USER_DAILY_USD", "0.50"))
+USAGE_USER_DAILY_TURNS: int = int(os.getenv("USAGE_USER_DAILY_TURNS", "400"))
+USAGE_GLOBAL_DAILY_USD: float = float(os.getenv("USAGE_GLOBAL_DAILY_USD", "10"))
+# Heavy-use alert thresholds (one Discord message per user/level/day).
+USAGE_ALERT_USER_USD: float = float(os.getenv("USAGE_ALERT_USER_USD", "0.15"))
+USAGE_ALERT_USER_TURNS: int = int(os.getenv("USAGE_ALERT_USER_TURNS", "150"))
+USAGE_ALERT_GLOBAL_USD: float = float(os.getenv("USAGE_ALERT_GLOBAL_USD", "3"))
+USAGE_RETENTION_DAYS: int = int(os.getenv("USAGE_RETENTION_DAYS", "90"))
+# Bounds on how far concurrent turns can pass a cap (ADR 0028): the cost one turn
+# may reach before it is stopped, and turns running at once across the service,
+# sized so all of them together pass the $10 daily stop by at most about $5
+# (18 x $0.27 worst-case turn).
+AGENT_MAX_CONCURRENT_TURNS: int = int(os.getenv("AGENT_MAX_CONCURRENT_TURNS", "18"))
+AGENT_TURN_MAX_USD: float = float(os.getenv("AGENT_TURN_MAX_USD", "0.15"))
+# Usage alert destination. Never logged; empty disables alerts.
+DISCORD_WEBHOOK_URL: str = _secret("DISCORD_WEBHOOK_URL")

@@ -77,7 +77,8 @@ import logging
 import re
 import secrets
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import aclosing, asynccontextmanager, suppress
+from contextvars import ContextVar
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
@@ -93,7 +94,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ssu_agent import config
+from ssu_agent import config, usage
 from ssu_agent.agents.auth_guard import contains_internal_auth_guidance
 from ssu_agent.mcp_client import create_mcp_client, mcp_failure_log_fields
 from ssu_agent.supervisor.graph import SUPERVISOR_ATTEMPT_EVENT, build_supervisor_graph
@@ -236,6 +237,10 @@ async def _lifespan(app: FastAPI):
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
             await _setup_thread_owners(pool)
+            try:
+                await _warn_if_usage_key_lost(pool)
+            except Exception as exc:
+                logger.warning("usage key check skipped: type=%s", type(exc).__name__)
             none_type, none_blob = checkpointer.serde.dumps_typed(None)
             scrubbed = await _scrub_legacy_checkpoint_capabilities(
                 pool,
@@ -248,12 +253,16 @@ async def _lifespan(app: FastAPI):
             _checkpointer = checkpointer
             _graph = await build_supervisor_graph(checkpointer=checkpointer)
             cleanup_task = asyncio.create_task(_retention_loop())
+            alert_task = asyncio.create_task(_alert_retry_loop())
             try:
                 yield
             finally:
-                cleanup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await cleanup_task
+                for task in (cleanup_task, alert_task):
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                # Turns finishing during shutdown still have usage to write.
+                await usage.drain(timeout=5.0)
         finally:
             _graph = None
             _pool = None
@@ -264,6 +273,19 @@ def _validate_security_config() -> None:
     """Fail startup when production requires the trusted proxy key but it is absent."""
     if config.AGENT_API_KEY_REQUIRED and not config.AGENT_API_KEY:
         raise RuntimeError("AGENT_API_KEY is required when AGENT_API_KEY_REQUIRED=true")
+    if config.AGENT_REQUIRE_PRINCIPAL and not config.USAGE_HMAC_KEY:
+        # The login gate exists to meter and limit each user, which needs the key.
+        raise RuntimeError("USAGE_HMAC_KEY is required when AGENT_REQUIRE_PRINCIPAL=true")
+    if config.AGENT_REQUIRE_PRINCIPAL and not config.AGENT_API_KEY:
+        # Without the proxy key any caller could assert any principal.
+        raise RuntimeError("AGENT_API_KEY is required when AGENT_REQUIRE_PRINCIPAL=true")
+    if config.USAGE_HMAC_KEY and len(config.USAGE_HMAC_KEY) < 32:
+        raise RuntimeError("USAGE_HMAC_KEY must be at least 32 characters (openssl rand -hex 32)")
+    _validate_usage_limits()
+    if not config.USAGE_HMAC_KEY:
+        logger.warning("USAGE_HMAC_KEY is not set; per-user usage limits are disabled")
+    if not config.DISCORD_WEBHOOK_URL:
+        logger.warning("DISCORD_WEBHOOK_URL is not set; usage alerts are disabled")
     if config.AGENT_MAX_REQUEST_BYTES <= 0:
         raise RuntimeError("AGENT_MAX_REQUEST_BYTES must be positive")
     if config.AGENT_RETENTION_CLEANUP_INTERVAL_SECONDS <= 0:
@@ -276,6 +298,47 @@ def _validate_security_config() -> None:
         raise RuntimeError("AGENT_CAPABILITY_SCRUB_BATCH_SIZE must be positive")
     if config.AGENT_CAPABILITY_SCRUB_MAX_ROWS <= 0:
         raise RuntimeError("AGENT_CAPABILITY_SCRUB_MAX_ROWS must be positive")
+
+
+def _validate_usage_limits() -> None:
+    positive = {
+        "USAGE_USER_DAILY_USD": config.USAGE_USER_DAILY_USD,
+        "USAGE_USER_DAILY_TURNS": config.USAGE_USER_DAILY_TURNS,
+        "USAGE_GLOBAL_DAILY_USD": config.USAGE_GLOBAL_DAILY_USD,
+        "USAGE_ALERT_USER_USD": config.USAGE_ALERT_USER_USD,
+        "USAGE_ALERT_USER_TURNS": config.USAGE_ALERT_USER_TURNS,
+        "USAGE_ALERT_GLOBAL_USD": config.USAGE_ALERT_GLOBAL_USD,
+        "AGENT_MAX_CONCURRENT_TURNS": config.AGENT_MAX_CONCURRENT_TURNS,
+        "AGENT_TURN_MAX_USD": config.AGENT_TURN_MAX_USD,
+    }
+    for name, value in positive.items():
+        if value <= 0:
+            raise RuntimeError(f"{name} must be positive")
+    for alert, cap in (
+        ("USAGE_ALERT_USER_USD", "USAGE_USER_DAILY_USD"),
+        ("USAGE_ALERT_USER_TURNS", "USAGE_USER_DAILY_TURNS"),
+        ("USAGE_ALERT_GLOBAL_USD", "USAGE_GLOBAL_DAILY_USD"),
+    ):
+        if positive[alert] >= positive[cap]:
+            raise RuntimeError(f"{alert} must be below {cap}")
+
+
+async def _warn_if_usage_key_lost(pool: AsyncConnectionPool) -> None:
+    """Per-user rows exist only when a key was set; without one, keyed owners won't match."""
+    if config.USAGE_HMAC_KEY:
+        return
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM agent_usage_daily WHERE user_ref <> %s)",
+                (usage.GLOBAL_REF,),
+            )
+            (keyed_rows,) = await cur.fetchone()
+    if keyed_rows:
+        logger.error(
+            "USAGE_HMAC_KEY is missing but per-user usage rows exist: the key was removed, "
+            "so conversations owned under it will be refused (403) until it is restored"
+        )
 
 
 async def _setup_thread_owners(pool: AsyncConnectionPool) -> None:
@@ -312,6 +375,8 @@ async def _setup_thread_owners(pool: AsyncConnectionPool) -> None:
                     "CREATE INDEX IF NOT EXISTS thread_owners_last_accessed_idx "
                     "ON thread_owners (last_accessed_at)"
                 )
+                # ADR 0028 per-user daily usage ledger, pruned by the retention loop.
+                await cur.execute(usage.TABLE_DDL)
                 await cur.execute(
                     """
                     CREATE OR REPLACE FUNCTION ssuagent_checkpoint_lifecycle_fence()
@@ -627,7 +692,17 @@ def _hash_principal(principal: str) -> str:
     `thread_owners` means a DB dump never reveals the plaintext subject, while
     equality comparisons (the only operation ownership binding needs) still work
     identically on the digest.
+
+    Student ids are 8 digits, so an unkeyed SHA-256 is reversible by enumeration.
+    With USAGE_HMAC_KEY set the digest is keyed (ADR 0028); rows written with the
+    old digest still match and are rewritten on their next verified access.
     """
+    if config.USAGE_HMAC_KEY:
+        return usage.keyed_digest("thread-owner:v1", principal)
+    return _legacy_principal_digest(principal)
+
+
+def _legacy_principal_digest(principal: str) -> str:
     return hashlib.sha256(principal.encode("utf-8")).hexdigest()
 
 
@@ -709,8 +784,20 @@ async def claim_or_verify_thread_owner(
                     return  # Anonymous thread — open to any caller (ADR 0010).
 
                 if stored_kind == "principal":
-                    if hashed_principal is None or hashed_principal != stored_owner:
+                    if hashed_principal is None:
                         raise HTTPException(status_code=403, detail=_THREAD_OWNER_FORBIDDEN_DETAIL)
+                    if hashed_principal != stored_owner:
+                        if not hmac.compare_digest(
+                            stored_owner, _legacy_principal_digest(principal)
+                        ):
+                            raise HTTPException(
+                                status_code=403, detail=_THREAD_OWNER_FORBIDDEN_DETAIL
+                            )
+                        # Legacy unkeyed digest of the same principal: rekey it.
+                        await cur.execute(
+                            "UPDATE thread_owners SET owner = %s WHERE thread_id = %s",
+                            (hashed_principal, thread_id),
+                        )
                 elif stored_kind == "session_hash":
                     if hashed_session is None or hashed_session != stored_owner:
                         raise HTTPException(status_code=403, detail=_THREAD_OWNER_FORBIDDEN_DETAIL)
@@ -748,9 +835,9 @@ def _owner_matches(
     if stored_owner is None:
         return True
     if stored_kind == "principal":
-        return principal is not None and hmac.compare_digest(
-            stored_owner,
-            _hash_principal(principal),
+        return principal is not None and (
+            hmac.compare_digest(stored_owner, _hash_principal(principal))
+            or hmac.compare_digest(stored_owner, _legacy_principal_digest(principal))
         )
     if stored_kind == "session_hash":
         return mcp_session_id is not None and hmac.compare_digest(
@@ -838,6 +925,19 @@ async def cleanup_expired_threads() -> int:
                 return len(thread_ids)
 
 
+async def _alert_retry_loop() -> None:
+    while True:
+        await asyncio.sleep(usage.ALERT_RETRY_SECONDS)
+        try:
+            if _pool is not None:
+                await asyncio.wait_for(
+                    usage.retry_pending_alerts(_pool),
+                    timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS + 10,
+                )
+        except Exception as exc:
+            logger.warning("usage alert retry failed: type=%s", type(exc).__name__)
+
+
 async def _retention_loop() -> None:
     while True:
         await asyncio.sleep(config.AGENT_RETENTION_CLEANUP_INTERVAL_SECONDS)
@@ -850,6 +950,15 @@ async def _retention_loop() -> None:
                 logger.info("conversation retention deleted %d expired thread(s)", deleted)
         except Exception as exc:
             logger.warning("conversation retention cleanup failed: type=%s", type(exc).__name__)
+        try:
+            if _pool is not None:
+                removed = await asyncio.wait_for(
+                    usage.cleanup(_pool), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS
+                )
+                if removed:
+                    logger.info("usage retention deleted %d daily row(s)", removed)
+        except Exception as exc:
+            logger.warning("usage retention cleanup failed: type=%s", type(exc).__name__)
 
 
 # ── Request / response models ─────────────────────────────────────────────────
@@ -1040,13 +1149,31 @@ async def _request_scoped_graph_events(
     config: dict,
     mcp_session_id: str | None | object,
 ):
+    # aclosing: when the turn is stopped (deadline, cost ceiling, disconnect) the
+    # graph run is cancelled here instead of staying suspended until collected.
+    events = aclosing(_graph.astream_events(input_data, config=config, version="v2"))
     if mcp_session_id is _UNBOUND_STREAM_SESSION:
-        async for event in _graph.astream_events(input_data, config=config, version="v2"):
-            yield event
+        async with events as stream:
+            async for event in stream:
+                yield event
         return
     with bind_request_mcp_session_id(mcp_session_id):
-        async for event in _graph.astream_events(input_data, config=config, version="v2"):
-            yield event
+        async with events as stream:
+            async for event in stream:
+                yield event
+
+
+class _TurnBudgetExceeded(Exception):
+    """One turn spent more than AGENT_TURN_MAX_USD; its graph run is stopped."""
+
+
+def _turn_ceiling_microusd() -> float:
+    return config.AGENT_TURN_MAX_USD * 1_000_000
+
+
+def _default_model() -> str:
+    # Module-level because _stream_turn's `config` parameter shadows the module.
+    return config.ANTHROPIC_MODEL
 
 
 def _turn_deadline() -> float:
@@ -1075,12 +1202,98 @@ async def _until_deadline(events, deadline: float):
         await events.aclose()
 
 
+# Usage accumulator of the turn being streamed, set by _metered for its request.
+_turn_usage: ContextVar[usage.TurnUsage | None] = ContextVar("ssuagent_turn_usage", default=None)
+
+
+# Turns admitted and still streaming in this process (ADR 0028). The deploy is a
+# single replica, so in-process counts bound the whole service.
+_running_callers: set[str] = set()
+_running_turns = 0
+_BUSY_USER = {
+    "code": "TURN_IN_PROGRESS",
+    "message": "이전 질문의 답변이 끝난 뒤에 다시 보내 주세요.",
+}
+_BUSY_SERVICE = {
+    "code": "SERVICE_BUSY",
+    "message": "지금 AI 요청이 많아 잠시 처리가 어려워요. 잠시 후 다시 시도해 주세요.",
+}
+
+
+async def _admission(ref: str | None) -> dict | None:
+    """Count the turn in the ledger; return the SSE error payload when refused."""
+    if _pool is None:
+        return None
+    try:
+        hit = await asyncio.wait_for(
+            usage.admit_turn(_pool, ref), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        # Fail closed: a turn that cannot be counted cannot be capped. The same
+        # storage also holds the checkpoints this turn would need.
+        logger.error("usage admission failed: type=%s", type(exc).__name__)
+        await usage.storage_failures.failed("usage admission")
+        return _BUSY_SERVICE
+    if hit is None:
+        return None
+    logger.info("usage limit reached: scope=%s kind=%s", hit.scope, hit.kind)
+    return {"code": usage.LIMIT_CODE, "scope": hit.scope, "message": hit.message}
+
+
+async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, admit: bool = True):
+    """Admit one turn, pass its SSE frames through, then record its LLM usage.
+
+    Admission runs inside the stream so its slots are always released by the
+    ``finally`` below: errors, the turn deadline and client disconnects alike.
+    One running turn per caller (the user ref, else the proxy-signed client id or
+    socket) and AGENT_MAX_CONCURRENT_TURNS overall bound how far concurrent turns
+    can pass a cap. Usage is recorded from a background task, so
+    a cancelled turn is still charged once; its turn was counted at admission.
+    """
+    global _running_turns
+    turn = usage.TurnUsage()
+    _turn_usage.set(turn)  # each request streams in its own task context
+    caller = usage_ref or caller
+    holds_slot = holds_caller = admitted = False
+    try:
+        if admit:
+            refusal = None
+            if caller is not None and caller in _running_callers:
+                refusal = _BUSY_USER
+            elif _running_turns >= config.AGENT_MAX_CONCURRENT_TURNS:
+                refusal = _BUSY_SERVICE
+            else:
+                # No await between the checks and these updates, so they are atomic.
+                _running_turns += 1
+                holds_slot = True
+                if caller is not None:
+                    _running_callers.add(caller)
+                    holds_caller = True
+                refusal = await _admission(usage_ref)
+            if refusal is not None:
+                yield _sse({"type": "error", **refusal})
+                yield _sse({"type": "done"})
+                return
+        admitted = True
+        async with aclosing(frames) as stream:
+            async for frame in stream:
+                yield frame
+    finally:
+        if holds_slot:
+            _running_turns -= 1
+        if holds_caller:
+            _running_callers.discard(caller)
+        if admitted and _pool is not None:
+            usage.record_in_background(_pool, usage_ref, turn, count_turn=False)
+
+
 async def _stream_graph(
     input_data: dict | object,
     config: dict,
     mcp_session_id: str | None | object = _UNBOUND_STREAM_SESSION,
 ):
     """Yield SSE strings from graph.astream_events."""
+    turn = _turn_usage.get() or usage.TurnUsage()
     stripper = _FunctionTagStripper()
     streamed_message_ids: set[str] = set()
     # Supervisor text is held, not streamed live: when it routes to a sub-agent it
@@ -1098,11 +1311,11 @@ async def _stream_graph(
     # elsewhere announces its own agent instead of keeping a stale one.
     handoff_agent: str | None = None
     suppress_chain_start_handoff = _is_resume_stream_input(input_data)
-    deadline = _turn_deadline()
+    events = _until_deadline(
+        _request_scoped_graph_events(input_data, config, mcp_session_id), _turn_deadline()
+    )
     try:
-        async for event in _until_deadline(
-            _request_scoped_graph_events(input_data, config, mcp_session_id), deadline
-        ):
+        async for event in events:
             etype = event.get("event", "")
             name = event.get("name", "")
 
@@ -1160,6 +1373,14 @@ async def _stream_graph(
                         handoff_agent = agent
                         yield _sse(_handoff_payload(agent))
 
+            elif etype == "on_chat_model_end":
+                # Every model call that returned, primary or fallback, each priced
+                # at the model that answered. A retried supervisor attempt is a
+                # separate call, so nothing is counted twice.
+                turn.add_model_call(event.get("data", {}).get("output"), _default_model())
+                if turn.cost_microusd > _turn_ceiling_microusd():
+                    raise _TurnBudgetExceeded
+
             elif etype == "on_tool_start":
                 if name.startswith("transfer_to_"):
                     supervisor_routed = True
@@ -1169,6 +1390,7 @@ async def _stream_graph(
                         handoff_agent = agent
                         yield _sse(_handoff_payload(agent))
                 else:
+                    turn.tool_calls += 1
                     subagent_buf = ""  # drop the sub-agent's pre-tool narration
                     label = _TOOL_LABELS.get(name, name)
                     yield _sse({"type": "tool", "name": name, "label": label})
@@ -1222,6 +1444,19 @@ async def _stream_graph(
         # contain authentication arguments. The exception type is sufficient
         # for aggregate diagnosis and fixed client messaging.
         logger.warning("agent stream failed: type=%s", type(exc).__name__)
+        # Stop the graph now (a turn over its cost ceiling, a stream error) rather
+        # than leave it suspended until garbage collection.
+        await events.aclose()
+        if isinstance(exc, _TurnBudgetExceeded):
+            yield _sse(
+                {
+                    "type": "error",
+                    "code": "TURN_BUDGET",
+                    "message": "이번 질문은 처리량이 많아 중간에 멈췄어요. "
+                    "질문을 나눠서 다시 보내 주세요.",
+                }
+            )
+            return
         # LLM providers (free-tier or the optional paid Anthropic key, ADR 0015) are
         # frequently rate-limited/quota-exhausted (429). Surface a clear, honest message
         # for that case instead of a generic "error" so users and operators
@@ -1257,12 +1492,54 @@ async def _stream_graph(
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 
+async def _bounded_storage(operation) -> bool:
+    """Run a storage step within AGENT_STORAGE_TIMEOUT_SECONDS; False when it timed out.
+
+    An exhausted pool otherwise waits psycopg's 30 s default and then fails with
+    a 500 the client shows verbatim. HTTP errors (403, 410) pass through.
+    """
+    try:
+        await asyncio.wait_for(operation, timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.error("agent storage timed out before the turn")
+        await usage.storage_failures.failed("owner check")
+        return False
+    return True
+
+
+def _busy_response(headers: dict[str, str]) -> StreamingResponse:
+    async def frames():
+        yield _sse({"type": "error", **_BUSY_SERVICE})
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(
+        frames(), media_type="text/event-stream", headers={**headers, "Cache-Control": "no-cache"}
+    )
+
+
+async def _has_pending_interrupt(config: dict) -> bool:
+    if _graph is None:
+        raise HTTPException(status_code=503, detail="Agent graph is not ready")
+    snapshot = await _graph.aget_state(config)
+    return any(task.interrupts for task in snapshot.tasks)
+
+
+def _require_principal(principal: str | None) -> None:
+    """Login gate (ADR 0028): only the keyed ssuAI proxy can supply a principal."""
+    if config.AGENT_REQUIRE_PRINCIPAL and not principal:
+        raise HTTPException(status_code=401, detail="login_required")
+
+
 @app.post("/agent/stream", dependencies=[Depends(verify_agent_key)])
 @limiter.limit(lambda: config.AGENT_RATE_LIMIT)
 async def stream_agent(request: Request, req: AgentRequest):
     """Start or continue a conversation. Streams SSE events."""
+    _require_principal(req.principal)
     thread_id = req.thread_id or str(uuid.uuid4())
-    await claim_or_verify_thread_owner(thread_id, req.mcp_session_id, req.principal)
+    if not await _bounded_storage(
+        claim_or_verify_thread_owner(thread_id, req.mcp_session_id, req.principal)
+    ):
+        return _busy_response({"X-Thread-Id": thread_id})
     initial_state = {
         "messages": [{"role": "user", "content": req.message}],
         # Scrub the legacy checkpoint channel. The live value is bound only to
@@ -1274,7 +1551,11 @@ async def stream_agent(request: Request, req: AgentRequest):
     config = {"configurable": {"thread_id": thread_id}}
 
     return StreamingResponse(
-        _stream_graph(initial_state, config, req.mcp_session_id),
+        _metered(
+            _stream_graph(initial_state, config, req.mcp_session_id),
+            usage.user_ref(req.principal),
+            caller=_rate_limit_identity(request),
+        ),
         media_type="text/event-stream",
         headers={
             "X-Thread-Id": thread_id,
@@ -1294,11 +1575,31 @@ async def resume_agent(request: Request, req: ResumeRequest):
     returns the resume payload; approval calls confirm_action and denial emits
     the cancellation message.
     """
-    await claim_or_verify_thread_owner(req.thread_id, req.mcp_session_id, req.principal)
+    _require_principal(req.principal)
     config = {"configurable": {"thread_id": req.thread_id}}
+    pending: list[bool] = []
 
+    async def owner_and_pending() -> None:
+        await claim_or_verify_thread_owner(req.thread_id, req.mcp_session_id, req.principal)
+        pending.append(await _has_pending_interrupt(config))
+
+    if not await _bounded_storage(owner_and_pending()):
+        return _busy_response({})
+    # Resume exists only to answer a pending approval. Without one, a resume
+    # command would re-run the unfinished nodes of a failed or cancelled turn
+    # outside admission and the daily limits.
+    if not pending[0]:
+        raise HTTPException(status_code=409, detail="no_pending_action")
+
+    # Not admitted: approving or cancelling an action prepared within the allowance
+    # runs no model, and refusing it would strand the confirmation card. Any usage
+    # is still metered, without counting another turn.
     return StreamingResponse(
-        _stream_graph(build_resume_command(req), config, req.mcp_session_id),
+        _metered(
+            _stream_graph(build_resume_command(req), config, req.mcp_session_id),
+            usage.user_ref(req.principal),
+            admit=False,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
@@ -1345,6 +1646,7 @@ async def delete_thread(
         Path(min_length=1, max_length=128, pattern=_THREAD_ID_PATTERN),
     ],
 ):
+    _require_principal(access.principal)
     try:
         await asyncio.wait_for(
             delete_owned_thread(thread_id, access.mcp_session_id, access.principal),
