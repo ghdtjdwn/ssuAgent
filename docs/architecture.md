@@ -17,19 +17,23 @@
 3. 서버 전용 `X-Agent-Key`를 주입한다. 운영 ssuAgent는 키가 없으면 시작을 거부하고 요청마다 constant-time 비교를 수행한다.
 4. proxy는 검증된 principal 또는 Vercel의 spoof 방지 client IP를 pseudonym으로 만들고 HMAC 서명한다. FastAPI는 서명을 검증한 identity로 process-local rate-limit bucket을 나눈 뒤 CORS, 32 KiB body, identifier pattern과 `thread_id` 소유권을 검사한다. 서명이 없거나 틀린 direct traffic은 `X-Forwarded-For`를 무시하고 socket bucket으로 제한한다.
 
-검증된 principal은 SHA-256 digest로 `thread_owners`에 저장된다. 같은 principal은 MCP session이 회전해도 thread를 이어가지만 다른 principal이나 승격 후 principal이 없는 요청은 403을 받는다([ADR 0010](adr/0010-agent-thread-ownership-binding.md), [ADR 0011](adr/0011-thread-stable-principal-binding.md)).
+검증된 principal은 `USAGE_HMAC_KEY` 기반 HMAC digest로 `thread_owners`에 저장된다(키가 없으면 SHA-256, 이전 SHA-256 행은 다음 접근에서 다시 쓴다). 같은 principal은 MCP session이 회전해도 thread를 이어가지만 다른 principal이나 승격 후 principal이 없는 요청은 403을 받는다([ADR 0010](adr/0010-agent-thread-ownership-binding.md), [ADR 0011](adr/0011-thread-stable-principal-binding.md)).
 
 ## Graph와 상태
 
 FastAPI lifespan이 PostgreSQL connection pool, LangGraph `AsyncPostgresSaver`, `thread_owners`, supervisor graph를 초기화한다. startup은 배포 전 checkpoint의 legacy `mcp_session_id` channel만 bounded batch로 `None` 치환하고, owner row lock을 사용하는 checkpoint lifecycle fence를 세 saver table에 설치한다. scrub, delete, retention, saver write는 모두 owner → checkpoint lock order를 사용하고 여러 owner는 `thread_id` 순서로 잡는다. `thread_id`는 checkpoint key이고 `mcp_session_id`는 ssuMCP private tool 권한이다. live capability는 request-scoped `ContextVar`에만 바인딩하고 legacy state channel에는 `None`을 써서 HITL checkpoint에 재사용 가능한 bearer를 남기지 않는다. 재로그인과 resume은 매 request의 최신 capability를 사용한다.
 
-Supervisor는 공개 campus 도구를 직접 처리하거나 route marker를 통해 Academic, Library, LMS subgraph로 전환한다. 각 subgraph는 동적으로 로드한 MCP 도구를 사용하며 transport 종료·일시적 502/503/504에는 한 번만 재연결해 재시도한다. 모델에는 MCP session 원문과 내부 인증 안내를 노출하지 않는다.
+Supervisor는 공개 campus 도구를 직접 처리하거나 route marker를 통해 Academic, Library, LMS subgraph로 전환한다. 각 subgraph는 startup에 ssuMCP에서 받아 도메인별로 나눈 MCP 도구를 사용하며 transport 종료·일시적 502/503/504에는 한 번만 재연결해 재시도한다. 모델에는 MCP session 원문과 내부 인증 안내를 노출하지 않는다.
 
-LLM sequence는 `LLM_PROVIDERS`에 적은 provider를 그 순서로 구성한다. 기본값은 Claude만 쓰고, `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter chain이 돌아온다. agent의 수동 tool loop가 provider 실패 시 다음 모델로 넘어가며, 사용할 provider가 하나도 없으면 시작 가능한 agent를 만들지 않고 명시적으로 실패한다([ADR 0027](adr/0027-claude-only-provider-selection.md)).
+LLM sequence는 `LLM_PROVIDERS`에 적은 provider를 그 순서로 구성한다. 기본값은 Claude만 쓰며, `claude-haiku-5-5` 뒤에 같은 키의 `claude-sonnet-5-5`가 대체 모델로 붙는다. `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter chain이 돌아온다. agent의 수동 tool loop가 provider 실패 시 다음 모델로 넘어가며, 사용할 provider가 하나도 없으면 시작 가능한 agent를 만들지 않고 명시적으로 실패한다([ADR 0027](adr/0027-claude-only-provider-selection.md)).
+
+## 사용량과 관측성
+
+모든 turn은 입장할 때 `agent_usage_daily`의 서비스 행과 사용자 행(HMAC 가명 `user_ref`)에 원자적으로 세고, 끝날 때 token과 추정 비용을 더한다. 한도, 호출자당 1 turn, 동시 turn 상한, turn 비용 상한, 50초 deadline이 비용을 제한하고, 단계별 Discord 알림이 운영자에게 알린다([ADR 0028](adr/0028-usage-ledger-limits-and-login-gate.md)). metrics는 공개 app과 분리된 내부 listener(`:9464`)에서만 제공하고, 로그는 한 줄에 JSON 하나로 stdout에 쓴다([ADR 0029](adr/0029-internal-metrics-and-json-logs.md)).
 
 ## SSE와 HITL
 
-`/agent/stream`과 `/agent/resume`은 LangGraph `astream_events(version="v2")`를 사용자용 event로 정제한다. 모델 내부 state나 credential-bearing chunk는 버리고 `text`, `handoff`, `tool`, `interrupt`, `done`, `error`만 SSE로 보낸다.
+`/agent/stream`과 `/agent/resume`은 LangGraph `astream_events(version="v2")`를 사용자용 event로 정제한다. 모델 내부 state나 credential-bearing chunk는 버리고 `text`, `handoff`, `tool`, `interrupt`, `done`, `error`만 SSE로 보낸다. 입장 거절이나 중단은 `code`가 붙은 `error`(`USAGE_LIMIT`, `TURN_IN_PROGRESS`, `SERVICE_BUSY`, `TURN_BUDGET`)와 `done`이다.
 
 Library write는 `prepare_*` 단계에서 LangGraph `interrupt()`로 멈춘다. checkpoint가 PostgreSQL에 남아 있으므로 server process의 call stack에 의존하지 않는다. 브라우저가 승인 또는 거절을 `/agent/resume`으로 보내면 동일한 owner와 thread를 다시 검증한 뒤 `Command(resume=...)`로 graph를 이어간다. 실제 write는 승인된 `confirm_action`에서만 ssuMCP가 수행한다.
 

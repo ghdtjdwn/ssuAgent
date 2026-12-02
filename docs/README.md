@@ -11,7 +11,7 @@
 
 ## 설계 결정
 
-- [ADR 색인](adr/README.md) — 20개 ADR의 번호·날짜·상태·한 줄 요약
+- [ADR 색인](adr/README.md) — 25개 ADR의 번호·날짜·상태·한 줄 요약
 - [Supervisor architecture](adr/0001-supervisor-architecture.md)
 - [PostgreSQL checkpointer](adr/0003-postgres-checkpointer.md)
 - [Agent edge hardening](adr/0009-agent-edge-hardening.md)
@@ -21,6 +21,9 @@
 - [Deterministic LMS export](adr/0022-deterministic-lms-export-download.md)
 - [Conversation lifecycle and signed edge identity](adr/0023-conversation-lifecycle-and-edge-identity.md)
 - [Single-VM Docker Compose and timer-based image pull](adr/0024-single-vm-compose-timer-deploy.md)
+- [Claude-only provider selection](adr/0027-claude-only-provider-selection.md)
+- [Usage ledger, limits and login gate](adr/0028-usage-ledger-limits-and-login-gate.md)
+- [Internal metrics and JSON logs](adr/0029-internal-metrics-and-json-logs.md)
 
 ## 운영
 
@@ -34,5 +37,8 @@
 - Python 코드: Ruff check/format과 pytest가 기준이다.
 - Stream/HITL 계약: `tests/test_stream_interrupt.py`, `tests/test_supervisor.py`가 기준이다.
 - 인증과 thread 소유권: `tests/test_main_security.py`, `tests/test_auth_guard.py`가 기준이다.
+- 사용량 기록·한도·알림: `tests/test_usage.py`, `tests/test_usage_postgres.py`(`SSUAGENT_TEST_DATABASE_URL` 필요)가 기준이다.
+- metrics와 로그 형식: `tests/test_observability.py`가 기준이다.
+- 모델 품질: `evals/live_eval.py`(과금되는 opt-in 실행)가 기준이다.
 - 운영 배포: GitHub Actions image job, 호스트 배포 이력, running container image digest와
   `/ready`·`/healthz/deep`을 함께 확인한다.

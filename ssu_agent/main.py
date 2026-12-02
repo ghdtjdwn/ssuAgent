@@ -76,6 +76,7 @@ import json
 import logging
 import re
 import secrets
+import time
 import uuid
 from contextlib import aclosing, asynccontextmanager, suppress
 from contextvars import ContextVar
@@ -94,11 +95,12 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ssu_agent import config, usage
+from ssu_agent import config, observability, usage
 from ssu_agent.agents.auth_guard import contains_internal_auth_guidance
 from ssu_agent.mcp_client import create_mcp_client, mcp_failure_log_fields
 from ssu_agent.supervisor.graph import SUPERVISOR_ATTEMPT_EVENT, build_supervisor_graph
 from ssu_agent.supervisor.state import bind_request_mcp_session_id
+from ssu_agent.tool_results import tool_result_to_text
 
 # uvicorn does not attach a handler to the root logger, so ssu_agent's INFO-level
 # latency instrumentation (react_loop per-turn provider + per-tool timing) would
@@ -108,9 +110,12 @@ _ssu_logger = logging.getLogger("ssu_agent")
 _ssu_logger.setLevel(logging.INFO)
 if not any(isinstance(h, logging.StreamHandler) for h in _ssu_logger.handlers):
     _handler = logging.StreamHandler()
-    _handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+    _handler.setFormatter(observability.formatter())
     _ssu_logger.addHandler(_handler)
 _ssu_logger.propagate = False
+# uvicorn has configured its loggers before it imports this module, so its own
+# lines ("Started server process", access log) get the same format from here on.
+observability.apply_log_format()
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +231,7 @@ async def _lifespan(app: FastAPI):
     """FastAPI lifespan: open Postgres connection pool, build graph, keep alive."""
     global _checkpointer, _graph, _pool
     _validate_security_config()
+    metrics_server = None
     async with AsyncConnectionPool(
         conninfo=config.DATABASE_URL,
         # Pool ceiling ~= concurrent streams x checkpointer ops. Five fits the
@@ -234,6 +240,7 @@ async def _lifespan(app: FastAPI):
         kwargs={"autocommit": True, "prepare_threshold": 0},
     ) as pool:
         try:
+            metrics_server = _start_metrics()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
             await _setup_thread_owners(pool)
@@ -254,10 +261,11 @@ async def _lifespan(app: FastAPI):
             _graph = await build_supervisor_graph(checkpointer=checkpointer)
             cleanup_task = asyncio.create_task(_retention_loop())
             alert_task = asyncio.create_task(_alert_retry_loop())
+            gauge_task = asyncio.create_task(_ledger_gauge_loop())
             try:
                 yield
             finally:
-                for task in (cleanup_task, alert_task):
+                for task in (cleanup_task, alert_task, gauge_task):
                     task.cancel()
                     with suppress(asyncio.CancelledError):
                         await task
@@ -267,6 +275,8 @@ async def _lifespan(app: FastAPI):
             _graph = None
             _pool = None
             _checkpointer = None
+            if metrics_server is not None:
+                metrics_server.shutdown()
 
 
 def _validate_security_config() -> None:
@@ -925,6 +935,30 @@ async def cleanup_expired_threads() -> int:
                 return len(thread_ids)
 
 
+def _start_metrics():
+    observability.TURNS_IN_FLIGHT.set_function(lambda: _running_turns)
+    try:
+        return observability.start_metrics_server()
+    except OSError as exc:
+        # Monitoring must not take the chat down (port already in use, ...).
+        logger.error("metrics listener not started: type=%s", type(exc).__name__)
+        return None
+
+
+async def _ledger_gauge_loop() -> None:
+    """Refresh today's ledger gauges, so daily counts survive restarts."""
+    while True:
+        try:
+            if _pool is not None:
+                summary = await asyncio.wait_for(
+                    usage.today_summary(_pool), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS
+                )
+                observability.set_ledger_today(*summary)
+        except Exception as exc:
+            logger.warning("ledger gauges not refreshed: type=%s", type(exc).__name__)
+        await asyncio.sleep(60)
+
+
 async def _alert_retry_loop() -> None:
     while True:
         await asyncio.sleep(usage.ALERT_RETRY_SECONDS)
@@ -1214,6 +1248,12 @@ _BUSY_USER = {
     "code": "TURN_IN_PROGRESS",
     "message": "이전 질문의 답변이 끝난 뒤에 다시 보내 주세요.",
 }
+_REFUSAL_OUTCOMES = {
+    ("TURN_IN_PROGRESS", None): "turn_in_progress",
+    ("SERVICE_BUSY", None): "service_busy",
+    (usage.LIMIT_CODE, "user"): "usage_limit_user",
+    (usage.LIMIT_CODE, "global"): "usage_limit_global",
+}
 _BUSY_SERVICE = {
     "code": "SERVICE_BUSY",
     "message": "지금 AI 요청이 많아 잠시 처리가 어려워요. 잠시 후 다시 시도해 주세요.",
@@ -1253,6 +1293,10 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
     global _running_turns
     turn = usage.TurnUsage()
     _turn_usage.set(turn)  # each request streams in its own task context
+    trace = observability.TurnTrace(route="none" if admit else "resume")
+    observability.turn_trace.set(trace)
+    observability.turn_id.set(uuid.uuid4().hex[:16])  # random; never from the user
+    started: float | None = None
     caller = usage_ref or caller
     holds_slot = holds_caller = admitted = False
     try:
@@ -1271,10 +1315,14 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
                     holds_caller = True
                 refusal = await _admission(usage_ref)
             if refusal is not None:
+                trace.outcome = _REFUSAL_OUTCOMES.get(
+                    (refusal["code"], refusal.get("scope")), "service_busy"
+                )
                 yield _sse({"type": "error", **refusal})
                 yield _sse({"type": "done"})
                 return
         admitted = True
+        started = time.monotonic()
         async with aclosing(frames) as stream:
             async for frame in stream:
                 yield frame
@@ -1285,6 +1333,23 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
             _running_callers.discard(caller)
         if admitted and _pool is not None:
             usage.record_in_background(_pool, usage_ref, turn, count_turn=False)
+        duration = time.monotonic() - started if started is not None else None
+        observability.record_turn(trace.route, trace.outcome, duration)
+
+
+def _tool_outcome(output: object) -> str:
+    """ok, or tool_error for an MCP error result or a non-OK ssuMCP envelope."""
+    if getattr(output, "status", None) == "error":
+        return "tool_error"
+    text = tool_result_to_text(getattr(output, "content", output))
+    if text.startswith("{") and len(text) < 65_536:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return "ok"
+        if isinstance(payload, dict) and str(payload.get("status", "OK")).upper() != "OK":
+            return "tool_error"
+    return "ok"
 
 
 async def _stream_graph(
@@ -1294,6 +1359,9 @@ async def _stream_graph(
 ):
     """Yield SSE strings from graph.astream_events."""
     turn = _turn_usage.get() or usage.TurnUsage()
+    trace = observability.turn_trace.get() or observability.TurnTrace()
+    if trace.route == "none":
+        trace.route = "supervisor"  # until a handoff names the sub-agent
     stripper = _FunctionTagStripper()
     streamed_message_ids: set[str] = set()
     # Supervisor text is held, not streamed live: when it routes to a sub-agent it
@@ -1369,6 +1437,7 @@ async def _stream_graph(
                     supervisor_routed = True
                     supervisor_buf = ""
                     agent = name.replace("_agent", "")
+                    trace.route = observability.route_label(agent)
                     if agent != handoff_agent:
                         handoff_agent = agent
                         yield _sse(_handoff_payload(agent))
@@ -1377,7 +1446,9 @@ async def _stream_graph(
                 # Every model call that returned, primary or fallback, each priced
                 # at the model that answered. A retried supervisor attempt is a
                 # separate call, so nothing is counted twice.
-                turn.add_model_call(event.get("data", {}).get("output"), _default_model())
+                output = event.get("data", {}).get("output")
+                turn.add_model_call(output, _default_model())
+                observability.record_llm_call(output, _default_model())
                 if turn.cost_microusd > _turn_ceiling_microusd():
                     raise _TurnBudgetExceeded
 
@@ -1386,6 +1457,7 @@ async def _stream_graph(
                     supervisor_routed = True
                     supervisor_buf = ""  # drop the supervisor's hand-off narration
                     agent = name.replace("transfer_to_", "").replace("_agent", "")
+                    trace.route = observability.route_label(agent)
                     if agent != handoff_agent:
                         handoff_agent = agent
                         yield _sse(_handoff_payload(agent))
@@ -1394,6 +1466,14 @@ async def _stream_graph(
                     subagent_buf = ""  # drop the sub-agent's pre-tool narration
                     label = _TOOL_LABELS.get(name, name)
                     yield _sse({"type": "tool", "name": name, "label": label})
+
+            elif etype == "on_tool_end" and not name.startswith("transfer_to_"):
+                output = event.get("data", {}).get("output")
+                observability.record_tool(name, _tool_outcome(output))
+
+            elif etype == "on_tool_error" and not name.startswith("transfer_to_"):
+                observability.record_tool(name, "exception")
+                observability.record_mcp_error(event.get("data", {}).get("error"))
 
             elif etype == "on_chain_stream":
                 # langgraph surfaces an interrupt() pause inside a chain-stream
@@ -1407,6 +1487,8 @@ async def _stream_graph(
                     tail = stripper.flush()
                     if tail:
                         yield _sse({"type": "text", "content": tail})
+                    trace.outcome = "interrupted"
+                    observability.record_hitl("interrupt")
                     yield _sse({"type": "interrupt", "data": interrupt_data})
                     return  # Pause SSE; client waits for /agent/resume
                 # Code-generated node replies (pre-auth gates, deterministic
@@ -1448,6 +1530,7 @@ async def _stream_graph(
         # than leave it suspended until garbage collection.
         await events.aclose()
         if isinstance(exc, _TurnBudgetExceeded):
+            trace.outcome = "turn_budget"
             yield _sse(
                 {
                     "type": "error",
@@ -1463,7 +1546,13 @@ async def _stream_graph(
         # understand it is a capacity limit, not a crash. Message deliberately does not
         # say "무료" (free) — it must stay accurate whichever provider tier is active.
         # Message is still a fixed string — no exception detail is leaked.
-        if isinstance(exc, TimeoutError) or _is_capacity_error(exc):
+        if isinstance(exc, TimeoutError):
+            trace.outcome = "deadline"
+        elif _is_capacity_error(exc):
+            trace.outcome = "capacity"
+        else:
+            trace.outcome = "error"
+        if trace.outcome in {"deadline", "capacity"}:
             message = "지금 AI 요청이 많아 잠시 처리가 어려워요. 잠시 후 다시 시도해 주세요."
         else:
             message = "처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
@@ -1486,6 +1575,7 @@ async def _stream_graph(
     tail = stripper.flush()
     if tail:
         yield _sse({"type": "text", "content": tail})
+    trace.outcome = "ok"
     yield _sse({"type": "done"})
 
 
@@ -1527,6 +1617,7 @@ async def _has_pending_interrupt(config: dict) -> bool:
 def _require_principal(principal: str | None) -> None:
     """Login gate (ADR 0028): only the keyed ssuAI proxy can supply a principal."""
     if config.AGENT_REQUIRE_PRINCIPAL and not principal:
+        observability.record_rejection("login_required")
         raise HTTPException(status_code=401, detail="login_required")
 
 
@@ -1589,7 +1680,9 @@ async def resume_agent(request: Request, req: ResumeRequest):
     # command would re-run the unfinished nodes of a failed or cancelled turn
     # outside admission and the daily limits.
     if not pending[0]:
+        observability.record_rejection("no_pending_action")
         raise HTTPException(status_code=409, detail="no_pending_action")
+    observability.record_hitl("approved" if req.approved else "cancelled")
 
     # Not admitted: approving or cancelling an action prepared within the allowance
     # runs no model, and refusing it would strand the confirmation card. Any usage

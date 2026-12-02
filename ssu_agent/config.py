@@ -132,3 +132,11 @@ AGENT_MAX_CONCURRENT_TURNS: int = int(os.getenv("AGENT_MAX_CONCURRENT_TURNS", "1
 AGENT_TURN_MAX_USD: float = float(os.getenv("AGENT_TURN_MAX_USD", "0.15"))
 # Usage alert destination. Never logged; empty disables alerts.
 DISCORD_WEBHOOK_URL: str = _secret("DISCORD_WEBHOOK_URL")
+
+# Prometheus metrics on a separate, container-internal listener (ADR 0029). Never
+# served by the public app; 0 disables it. Bind 0.0.0.0 so a collector on the same
+# Docker network can scrape it; the port is not published.
+METRICS_PORT: int = int(os.getenv("METRICS_PORT", "9464"))
+METRICS_BIND_ADDRESS: str = os.getenv("METRICS_BIND_ADDRESS", "0.0.0.0").strip()
+# "json" (one object per line, the production default) or "text".
+LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json").strip().lower()

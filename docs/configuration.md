@@ -130,6 +130,19 @@ model 변경은 provider별 tool-call 형식과 routing/safety 평가를 함께 
 실제 graph를 거치는 [live eval](../evals/README.md#live-model-eval)로 비교한다. Claude 요청은 system
 prompt 끝과 요청 끝에 prompt cache breakpoint를 둔다.
 
+## 관측성
+
+[ADR 0029](adr/0029-internal-metrics-and-json-logs.md)의 설정이다.
+
+| 변수 | 기본값 | 역할 |
+| --- | --- | --- |
+| `METRICS_PORT` | `9464` | 공개 app과 분리된 Prometheus metrics listener. `0`이면 열지 않는다. compose에서 publish하지 않는다 |
+| `METRICS_BIND_ADDRESS` | `0.0.0.0` | 같은 Docker network의 수집기가 읽을 수 있도록 container 안의 모든 interface에 bind |
+| `LOG_FORMAT` | `json` | `json`이면 stdout에 한 줄씩 `ts`·`level`·`logger`·`msg`·`turn_id`를 쓴다. `text`는 이전 형식 |
+
+metric 이름과 label은 dashboard·알림 규칙의 계약이다. label에는 사용자 ref, thread id, 학번, 메시지, 도구
+인자가 들어가지 않는다. 로그의 `turn_id`는 turn마다 새로 만든 난수다. 예외는 종류(`exc_type`)만 남긴다.
+
 ## 빌드 메타데이터
 
 | 변수 | 기본값 | 역할 |

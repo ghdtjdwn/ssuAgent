@@ -40,7 +40,7 @@ import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 
-from ssu_agent import config
+from ssu_agent import config, observability
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,15 @@ def log_provider_failure(scope: str, provider: str, exc: Exception) -> None:
     generated text (Groq's failed_generation) that may hold a student's records.
     """
     status = getattr(exc, "status_code", None)
-    if isinstance(status, int) and 400 <= status < 500 and status not in _CAPACITY_STATUS_CODES:
+    rejected = (
+        isinstance(status, int) and 400 <= status < 500 and status not in _CAPACITY_STATUS_CODES
+    )
+    capacity = not rejected and (
+        isinstance(status, int)
+        or any(word in type(exc).__name__ for word in ("Timeout", "Connection", "Overloaded"))
+    )
+    observability.record_llm_failure(provider.split()[-1], capacity=capacity)
+    if rejected:
         import anthropic
 
         body = getattr(exc, "body", None)
@@ -83,6 +91,7 @@ def log_fallback_served(scope: str, provider: str, position: int) -> None:
     """Record that a provider after the first one answered, so a lasting switch shows."""
     if position:
         logger.info("[%s] served by fallback provider=%s position=%d", scope, provider, position)
+        observability.record_fallback_serve(scope, provider.split()[-1])
 
 
 def chain_provider_failure(exc: Exception, previous: Exception | None) -> Exception:

@@ -38,17 +38,19 @@ browser
   → ssuMCP tools over Streamable HTTP
 ```
 
-- The supervisor routes the current user turn to a domain specialist; each specialist loads only
-  the MCP tools it needs.
-- A LangGraph PostgreSQL checkpointer persists conversations and interrupts. The verified principal
-  hash is bound to `thread_id`, preventing another user from reading, resuming, or deleting it. The
+- The supervisor routes the current user turn to a domain specialist. At startup the service lists
+  ssuMCP's tools and splits them by domain; each specialist uses only its domain's tools.
+- A LangGraph PostgreSQL checkpointer persists conversations and interrupts. An HMAC digest of the
+  verified principal (SHA-256 when `USAGE_HMAC_KEY` is unset) is bound to `thread_id`, preventing another user from reading, resuming, or deleting it. The
   live MCP bearer capability stays in request context and is not checkpointed.
 - Library writes interrupt after `prepare_*` and resume with `confirm_action` only after explicit
   approval in ssuAI.
-- `LLM_PROVIDERS` sets which providers are tried, in order. The default is Claude only
-  (`claude-haiku-5-5`); `anthropic,groq,gemini,openrouter` restores the Anthropic → Groq → Gemini →
-  OpenRouter fallback chain ([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)). Each agent's
-  manual `bind_tools` loop controls provider-specific tool-call differences and fallback. Groq uses
+- The default LLM is Claude only: `claude-haiku-5-5` (effort `low`) answers, and when it is
+  rate-limited, overloaded, or down, `claude-sonnet-5-5` takes over with the same key.
+  `LLM_PROVIDERS=anthropic,groq,gemini,openrouter` appends Groq, Gemini, and OpenRouter
+  ([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)). Each agent's manual `bind_tools` loop
+  controls provider-specific tool-call differences and fallback. A turn ends within a 50-second
+  deadline and a $0.15 cost ceiling; past either, its graph run is cancelled. Groq uses
   `ChatGroq` instead of the generic `ChatOpenAI` wrapper for tool-call content compatibility.
   Pricing, model availability, and organization quotas are external runtime constraints; this order
   does not claim a cost or accuracy advantage.
@@ -77,6 +79,30 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 - The resume stream emits no fresh `handoff` and no second `interrupt`; it ends with `done`.
 - Denial (`approved: false`) never calls `confirm_action`; it streams a cancellation `text` and `done`.
 - If graph execution fails, a fixed `error` event is sent instead of the exception text.
+- A turn that is not run, or is stopped, ends with `{"type": "error", "code": …, "message": …}` and
+  `done`. The codes are `USAGE_LIMIT` (user or service daily cap), `TURN_IN_PROGRESS` (the same user's
+  previous turn is still running), `SERVICE_BUSY` (concurrent-turn bound or slow storage), and
+  `TURN_BUDGET` (per-turn cost ceiling).
+- `/agent/resume` on a thread with no pending approval returns `409 {"detail": "no_pending_action"}`.
+
+## Login and usage limits
+
+The chat runs on the operator's Anthropic key, so usage is recorded and capped per user
+([ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md), Korean).
+
+- With `AGENT_REQUIRE_PRINCIPAL=true`, `/agent/*` requests without a principal verified by the ssuAI
+  proxy get `401 login_required`. It is off by default.
+- Every turn's tokens and estimated cost go to `agent_usage_daily` per Korean calendar day. Users
+  are recorded only as an HMAC pseudonym (`user_ref`); student ids, messages, and tool arguments are
+  not stored. Rows are kept 90 days.
+- A new turn is counted atomically at admission and judged against the caps.
+  - Default caps: $0.50 or 400 turns per user, $10 for the service.
+  - One running turn per user (or anonymous caller).
+  - 18 concurrent turns overall.
+  - A user cap is therefore passed by at most one turn, and the service cap by about $4.9.
+- Discord alerts fire at $0.15 / 150 turns per user, $3 for the service, and at each cap.
+- Operators run `python -m ssu_agent.usage top | show u:<ref> | whois | test-alert` in the container.
+  `whois` reads the student id without echoing it and prints only the ref.
 
 ## Engineering evidence
 
@@ -87,7 +113,9 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 | Proxy egress sharing a single rate-limit bucket | Verified BFF-signed principal/IP pseudonym selects a per-user bucket — [edge tests](tests/test_main_security.py) |
 | Broken resume semantics after stream reconnect or interrupt | Stable thread and explicit `resume` event ordering — [stream contract tests](tests/test_stream_interrupt.py) |
 | A clear LMS export timing out in another LLM turn | Conservative direct routing and deterministic link generation — [ADR 0022](docs/adr/0022-deterministic-lms-export-download.md) · [LMS tests](tests/test_lms_agent.py) |
-| Provider-specific tool-call formats and cascading failures | Configuration-driven provider sequence and agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0004](docs/adr/0004-multi-provider-llm-fallback.md) |
+| Provider-specific tool-call formats and cascading failures | Configuration-driven provider sequence, an in-Claude fallback model, and agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0027](docs/adr/0027-claude-only-provider-selection.md) |
+| Runaway spend on a personal API key | Atomic admission counting, one turn per caller, per-turn cost ceiling, daily caps and alerts — [ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md) · [usage tests](tests/test_usage.py) |
+| No view of usage, errors, or latency | Internal-only metrics listener and JSON logs — [ADR 0029](docs/adr/0029-internal-metrics-and-json-logs.md) · [observability tests](tests/test_observability.py) |
 | Handoffs duplicating answers or choosing the wrong tool | Routing and safety evaluation sets — [routing eval](tests/test_eval_routing.py) · [safety eval](tests/test_eval_safety.py) |
 | Deployment of an unverified image | ARM64 image publication follows Ruff, formatting, and pytest; pull requests also run `import ssu_agent.main` inside the built image — [CI workflow](.github/workflows/ci.yml) · [deployment guide](docs/deploy.md) |
 | Static security regressions and stale dependencies | CodeQL v4 Python analysis — [CodeQL](.github/workflows/codeql.yml) |
@@ -97,8 +125,8 @@ Streamable HTTP, SSE, uv, Ruff, pytest, Docker, and Docker Compose.
 
 ## Local development and verification
 
-PostgreSQL and at least one LLM provider key are required. Keep real values in `.env` and never
-commit them.
+PostgreSQL and `ANTHROPIC_API_KEY` are required; to use another provider, list it in
+`LLM_PROVIDERS` and set its key. Keep real values in `.env` and never commit them.
 
 ```bash
 git clone https://github.com/ghdtjdwn/ssuAgent.git
@@ -113,8 +141,17 @@ uv run uvicorn ssu_agent.main:app --host 0.0.0.0 --port 8000
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest                     # 443 passed, 18 skipped as of 2026-12-02
+# including PostgreSQL integration tests (disposable database): 461 passed
+SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test uv run pytest
 uv run pytest tests/test_eval_routing.py
+```
+
+The live eval scores 32 questions through the real graph, Claude, and ssuMCP's public tools. It is a
+separate, billed run and does nothing without a key.
+
+```bash
+ANTHROPIC_API_KEY=... uv run python evals/live_eval.py --model claude-haiku-5-5 --effort low
 ```
 
 See the [configuration guide](docs/configuration.md) for each variable's security meaning and the
@@ -124,7 +161,7 @@ The versioned routing corpus contains nine prompts: six domain handoffs and
 three direct answers, classified against four failure types. The test uses a fake chat model while
 executing the real routing tools, markers, parser, and graph destinations after tool selection. It
 is not a live-model tool-selection accuracy result. See [`evals/README.md`](evals/README.md) for the
-evidence boundary.
+evidence boundary and the live-eval results.
 
 ## Deployment and operations
 
@@ -142,6 +179,11 @@ main merge → CI (Ruff, pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - `GET /health` → `{"status":"UP","version":"0.2.0","build_sha":"<commit>"}`: process liveness plus the
   running commit. `GET /ready`: bounded PostgreSQL pool and checkpointer probe (the success criterion of
   the automatic rollout). `GET /healthz/deep`: upstream MCP diagnostics.
+- Metrics are served only by a separate listener on `:9464/metrics`, read by a collector inside the
+  compose network and never exposed through the public port or the reverse proxy. They cover turns,
+  models, tokens, cost, tools, HITL, alerts, and today's ledger values.
+- Logs are one JSON object per line (`ts`, `level`, `logger`, `msg`, `turn_id`); `LOG_FORMAT=text`
+  switches back to text.
 - The [deployment guide](docs/deploy.md) (Korean) lists what to check when a deploy did not land.
 
 ## Documentation
@@ -157,10 +199,12 @@ main merge → CI (Ruff, pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 
 - This is an unofficial project operated alongside the ssuAI suite; university data is handled only
   through ssuMCP.
-- Production currently runs one replica and inbound rate limiting is process-local. Signed client
+- Production currently runs one replica; inbound rate limiting and concurrent-turn slots are
+  process-local. Signed client
   identities provide correct per-user buckets within that process; scale-out still needs a shared store.
 - CI stream/HITL unit tests use `MemorySaver`; the current gate does not include a container-backed
   restart-and-resume test against real PostgreSQL.
+- Usage cost is an estimate from the price table; the Anthropic Console is the billing source of truth.
 - The service depends on LLM providers and university systems. On tool failure, it reports the
   limitation or required connection instead of guessing.
 - Production `/agent/*` endpoints require a server-to-server API key. Public users access them
