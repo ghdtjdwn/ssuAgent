@@ -317,3 +317,15 @@ async def test_parallel_turns_of_one_user_cannot_pass_the_cap(pool, monkeypatch)
     assert row["turns"] == 2
     # Past the cap by at most the one admitted turn (here $0.081).
     assert row["cost_microusd"] == 490_000 + round(20_000 * 2 + 4096 * 10)
+
+
+async def test_today_summary_feeds_the_ledger_gauges(pool, day, monkeypatch):
+    monkeypatch.setattr(config, "USAGE_USER_DAILY_USD", 0.002)
+    capped, light = uuid.uuid4().hex[:16], uuid.uuid4().hex[:16]
+    await usage.record_turn(pool, capped, _turn(2_500), True, day)
+    await usage.record_turn(pool, light, _turn(100), True, day)
+    await usage.record_turn(pool, None, _turn(400), True, day)  # anonymous: service row only
+
+    cost, turns, users, at_cap = await usage.today_summary(pool)
+
+    assert (round(cost, 6), turns, users, at_cap) == (0.003, 3, 2, 1)

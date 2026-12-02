@@ -30,3 +30,4 @@ ssuAgent의 아키텍처 결정 기록이다. 번호는 작성 순서이며 0002
 | [0026](0026-configurable-groq-openrouter-models.md) | Groq·OpenRouter 모델을 설정값으로 분리 | 2026-12-02 | Accepted | 제거된 Groq·OpenRouter 모델 id를 `openai/gpt-oss-120b`, `openrouter/free`로 교체하고 `GROQ_MODEL`/`OPENROUTER_MODEL` 환경 변수로 변경 가능하게 함 |
 | [0027](0027-claude-only-provider-selection.md) | Claude 단독 운영과 provider 선택 설정 | 2026-12-02 | Accepted | `LLM_PROVIDERS`(기본 `anthropic`)로 provider 순서를 고르고, 기본 모델을 effort low의 `claude-haiku-5-5`로 바꾸며, 학사 비인증 prompt와 Claude prompt caching을 live eval로 검증 |
 | [0028](0028-usage-ledger-limits-and-login-gate.md) | 사용자별 LLM 사용량 기록, 일일 한도, 로그인 게이트 | 2026-12-02 | Accepted | HMAC 가명 `user_ref`로 한국 날짜별 사용량을 저장(90일)하고 사용자·전체 일일 한도와 Discord 사용량 알림을 두며, `AGENT_REQUIRE_PRINCIPAL`로 로그인 사용자만 채팅하게 함 |
+| [0029](0029-internal-metrics-and-json-logs.md) | 내부 metrics listener와 JSON 로그 | 2026-12-02 | Accepted | 공개 app과 분리된 `:9464` Prometheus listener, 닫힌 label 집합의 turn·모델·도구·사용량 metrics, 한 줄 JSON 로그 |

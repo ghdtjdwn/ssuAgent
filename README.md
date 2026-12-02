@@ -37,17 +37,19 @@ browser
   → ssuMCP tools over Streamable HTTP
 ```
 
-- Supervisor는 현재 사용자 turn을 도메인 specialist로 라우팅하고, specialist는 필요한 MCP 도구만
-  동적으로 로드한다.
-- LangGraph PostgreSQL checkpointer가 대화와 interrupt 상태를 저장한다. 검증된 principal의 hash와
-  `thread_id`를 결합해 다른 사용자의 checkpoint 읽기·resume·삭제를 차단한다. MCP bearer capability는
+- Supervisor는 현재 사용자 turn을 도메인 specialist로 라우팅한다. startup에 ssuMCP의 도구 목록을 받아
+  도메인별로 나누며, 각 specialist는 자기 도메인 도구만 쓴다.
+- LangGraph PostgreSQL checkpointer가 대화와 interrupt 상태를 저장한다. 검증된 principal의 HMAC
+  digest(`USAGE_HMAC_KEY`가 없으면 SHA-256)와 `thread_id`를 결합해 다른 사용자의 checkpoint
+  읽기·resume·삭제를 차단한다. MCP bearer capability는
   요청 실행 context에만 두고 checkpoint에는 저장하지 않는다.
 - 도서관 write는 `prepare_*` 결과에서 graph를 interrupt하고, ssuAI의 명시적 승인 이후에만
   `confirm_action`으로 재개한다.
-- `LLM_PROVIDERS`가 정한 provider를 그 순서로 시도한다. 기본값은 Claude(`claude-haiku-5-5`)만
-  쓰고, `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter
-  fallback chain이 돌아온다([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)). 각 agent의 수동
-  `bind_tools` loop가 provider별 tool-call 차이와 fallback을 통제한다. Groq는 tool-call turn의
+- 기본 LLM은 Claude만 쓴다. `claude-haiku-5-5`(effort `low`)가 답하고, 한도·과부하·장애로 실패하면
+  같은 키의 `claude-sonnet-5-5`가 이어받는다. `LLM_PROVIDERS=anthropic,groq,gemini,openrouter`로 바꾸면
+  Groq·Gemini·OpenRouter가 그 뒤에 붙는다([ADR 0027](docs/adr/0027-claude-only-provider-selection.md)).
+  각 agent의 수동 `bind_tools` loop가 provider별 tool-call 차이와 fallback을 통제한다. 한 turn은
+  50초 deadline과 0.15달러 비용 상한 안에서 끝나며, 넘으면 graph 실행을 취소한다. Groq는 tool-call turn의
   content 호환성 때문에 범용 `ChatOpenAI` 대신 `ChatGroq`를 사용한다. 가격·모델 제공 여부·조직별
   한도는 외부 runtime constraint이며, 이 순서는 비용이나 정확도 우위를 뜻하지 않는다.
 
@@ -74,6 +76,28 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 - resume 스트림은 새 `handoff`나 두 번째 `interrupt`를 내지 않고 `done`으로 끝난다.
 - 거부(`approved: false`)는 `confirm_action`을 호출하지 않고 취소 안내 `text`와 `done`만 보낸다.
 - graph 실행이 실패하면 예외 문자열을 반사하지 않는 고정 `error` 이벤트를 보낸다.
+- turn을 실행하지 않거나 중간에 멈추면 `{"type": "error", "code": …, "message": …}` 다음에 `done`을
+  보낸다. code는 `USAGE_LIMIT`(사용자 또는 서비스 일일 한도), `TURN_IN_PROGRESS`(같은 사용자의 이전
+  turn이 진행 중), `SERVICE_BUSY`(동시 turn 상한 또는 저장소 지연), `TURN_BUDGET`(turn 비용 상한)이다.
+- 대기 중인 승인이 없는 thread의 `/agent/resume`은 `409 {"detail": "no_pending_action"}`이다.
+
+## 로그인과 사용량 한도
+
+채팅은 운영자의 Anthropic 키로 돌아가므로 사용자별로 기록하고 제한한다
+([ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md)).
+
+- `AGENT_REQUIRE_PRINCIPAL=true`면 ssuAI 프록시가 검증한 principal이 없는 `/agent/*` 요청을
+  `401 login_required`로 거절한다. 기본값은 꺼져 있다.
+- 모든 turn의 token과 추정 비용을 한국 날짜별로 `agent_usage_daily`에 쌓는다. 사용자는 HMAC 가명
+  `user_ref`로만 기록하며 학번·메시지·도구 인자는 저장하지 않는다. 보존 기간은 90일이다.
+- 새 turn은 입장할 때 원자적으로 세고 한도를 판정한다.
+  - 기본 한도: 사용자 0.50달러 또는 400 turn, 서비스 10달러
+  - 사용자(또는 비로그인 호출자)당 실행 중인 turn은 하나다.
+  - 서비스 전체 동시 turn은 18개다.
+  - 그래서 사용자 한도는 turn 하나만큼, 서비스 한도는 약 4.9달러까지만 넘을 수 있다.
+- 사용자 0.15달러·150 turn, 서비스 3달러, 그리고 각 한도에 닿으면 Discord로 알린다.
+- 운영자는 컨테이너에서 `python -m ssu_agent.usage top | show u:<ref> | whois | test-alert`로 사용량을
+  확인한다. `whois`는 학번을 화면에 표시하지 않고 입력받아 ref만 계산한다.
 
 ## 엔지니어링 근거
 
@@ -84,7 +108,9 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 | proxy egress가 하나의 rate-limit bucket을 공유하는 문제 | BFF가 서명한 principal/IP pseudonym을 검증해 사용자별 bucket 선택 — [edge tests](tests/test_main_security.py) |
 | stream 재연결 또는 interrupt 뒤 resume 계약 오류 | stable thread와 명시적 `resume` event ordering — [stream contract tests](tests/test_stream_interrupt.py) |
 | 명확한 LMS export가 추가 LLM turn에서 timeout되는 문제 | 보수적 직접 라우팅과 결정적 링크 생성 — [ADR 0022](docs/adr/0022-deterministic-lms-export-download.md) · [LMS tests](tests/test_lms_agent.py) |
-| provider별 tool-call 형식 차이와 장애 전파 | 설정 기반 provider sequence와 agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0004](docs/adr/0004-multi-provider-llm-fallback.md) |
+| provider별 tool-call 형식 차이와 장애 전파 | 설정 기반 provider sequence, Claude 대체 모델, agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0027](docs/adr/0027-claude-only-provider-selection.md) |
+| 개인 API 키의 비용 폭주 | 입장 시 원자적 turn 계수, 호출자당 1 turn, turn 비용 상한, 일일 한도와 알림 — [ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md) · [usage tests](tests/test_usage.py) |
+| 사용량·오류·지연을 볼 수 없는 운영 | 내부 전용 metrics listener와 JSON 로그 — [ADR 0029](docs/adr/0029-internal-metrics-and-json-logs.md) · [observability tests](tests/test_observability.py) |
 | handoff가 답변을 중복하거나 잘못된 도구를 고르는 문제 | routing/safety 평가 세트 — [routing eval](tests/test_eval_routing.py) · [safety eval](tests/test_eval_safety.py) |
 | 검증되지 않은 이미지의 자동 배포 | Ruff·format·pytest 뒤 ARM64 image publish, PR에서는 빌드한 이미지 안에서 `import ssu_agent.main` smoke 실행 — [CI workflow](.github/workflows/ci.yml) · [deployment guide](docs/deploy.md) |
 | 정적 보안 회귀와 stale dependency | CodeQL v4 Python 분석 — [CodeQL](.github/workflows/codeql.yml) |
@@ -94,7 +120,8 @@ HTTP, SSE, uv, Ruff, pytest, Docker와 Docker Compose다.
 
 ## 로컬 실행과 검증
 
-PostgreSQL과 한 개 이상의 LLM provider key가 필요하다. 실제 값은 `.env`에만 두고 커밋하지 않는다.
+PostgreSQL과 `ANTHROPIC_API_KEY`가 필요하다. 다른 provider를 쓰려면 `LLM_PROVIDERS`에 넣고 그 키를
+설정한다. 실제 값은 `.env`에만 두고 커밋하지 않는다.
 
 ```bash
 git clone https://github.com/ghdtjdwn/ssuAgent.git
@@ -109,8 +136,17 @@ uv run uvicorn ssu_agent.main:app --host 0.0.0.0 --port 8000
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest                     # 2026-12-02 기준 443 passed, 18 skipped
+# PostgreSQL 통합 테스트까지(일회용 DB): 461 passed
+SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test uv run pytest
 uv run pytest tests/test_eval_routing.py
+```
+
+실제 graph와 Claude, ssuMCP 공개 도구로 질문 32개를 채점하는 live eval은 과금되는 별도 실행이다.
+키가 없으면 실행하지 않는다.
+
+```bash
+ANTHROPIC_API_KEY=... uv run python evals/live_eval.py --model claude-haiku-5-5 --effort low
 ```
 
 환경 변수의 보안 의미와 운영 차이는 [설정 문서](docs/configuration.md)에 있다.
@@ -119,7 +155,7 @@ Supervisor 라우팅 계약은 `evals/routing_contract.v1.json`의 버전 고정
 9개 질의(도메인 라우팅 6, 직접 응답 3)와 네 가지 실패 유형을 포함한다. 테스트는 fake chat model이
 도구를 선택한 뒤의 실제 라우팅 도구, marker parser, graph 목적지를 확인하며 외부 LLM을 호출하지
 않는다. 따라서 결과는 live-model 도구 선택 정확도가 아니라 결정론적 후속 라우팅 계약의 회귀 근거다.
-경계와 재현 방법은 [`evals/README.md`](evals/README.md)에 기록했다.
+경계와 재현 방법, live eval 결과는 [`evals/README.md`](evals/README.md)에 기록했다.
 
 ## 배포와 운영
 
@@ -137,6 +173,9 @@ main merge → CI (Ruff·pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - `GET /health` → `{"status":"UP","version":"0.2.0","build_sha":"<commit>"}`: process liveness와 실행 중인
   commit. `GET /ready`: PostgreSQL pool과 checkpointer를 bounded query로 확인(자동 반영의 성공 기준).
   `GET /healthz/deep`: upstream MCP 진단.
+- metrics는 별도 listener `:9464/metrics`에서만 제공한다. compose network 안의 수집기만 읽으며, 공개
+  port와 reverse proxy로는 노출되지 않는다. 턴·모델·token·비용·도구·HITL·알림과 오늘의 원장 값을 담는다.
+- 로그는 한 줄에 JSON 하나(`ts`, `level`, `logger`, `msg`, `turn_id`)다. `LOG_FORMAT=text`로 바꿀 수 있다.
 - 배포가 반영되지 않았을 때의 확인 순서는 [배포 문서](docs/deploy.md)에 있다.
 
 ## 문서
@@ -151,11 +190,12 @@ main merge → CI (Ruff·pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 ## 범위와 제약
 
 - ssuAI 스위트와 함께 운영하는 비공식 프로젝트이며, 학교 시스템 데이터는 ssuMCP를 거쳐서만 다룬다.
-- 현재 production은 단일 replica이고 inbound rate limit은 process-local이다. scale-out 전에 shared
+- 현재 production은 단일 replica이고 inbound rate limit과 동시 turn 자리는 process-local이다. scale-out 전에 shared
   limiter가 필요하다. 서명된 identity는 현재 process 안에서 사용자를 정확히 나누지만 replica 간 counter를
   공유하지 않는다.
 - CI의 stream/HITL 단위 테스트는 `MemorySaver`를 사용한다. 실제 PostgreSQL을 재시작한 뒤 resume하는
   container integration test는 현재 gate에 포함되지 않는다.
+- 사용량 비용은 요금표 기반 추정치이며 청구 기준은 Anthropic Console이다.
 - LLM과 학교 시스템의 가용성에 의존한다. 도구 실패 시 응답을 추측하지 않고 제한이나 연결 필요 상태를
   반환한다.
 - 직접 `/agent/*` 호출은 운영에서 server-to-server API key가 필요하며, 공개 사용자는 ssuAI를 통해

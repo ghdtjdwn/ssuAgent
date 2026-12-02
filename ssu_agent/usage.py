@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from ssu_agent import config
+from ssu_agent import config, observability
 
 logger = logging.getLogger(__name__)
 # httpx logs every request URL at INFO, and the alert webhook URL is a secret.
@@ -472,7 +472,9 @@ async def _alert(
         previous = await claim_alert(pool, day, ref, level)
         if previous is None:
             continue
-        if await send_discord(format_alert(ref, level, day, row, service_usd)):
+        delivered = await send_discord(format_alert(ref, level, day, row, service_usd))
+        observability.record_alert("global" if ref == GLOBAL_REF else "user", str(level), delivered)
+        if delivered:
             _failed_alerts.pop(key, None)
             continue
         # Give the level back so it is sent later, by a turn or the retry loop.
@@ -512,6 +514,13 @@ async def retry_pending_alerts(pool) -> None:
         await _alert(pool, day, due, retry_now=True)
 
 
+_STORE_OPERATIONS = {
+    "usage admission": "admission",
+    "usage record": "record",
+    "owner check": "owner_check",
+}
+
+
 class _StorageFailures:
     """Counts usage storage failures and tells the owner when they repeat."""
 
@@ -524,6 +533,7 @@ class _StorageFailures:
         self.notified_at = float("-inf")
 
     async def failed(self, what: str) -> None:
+        observability.record_store_failure(_STORE_OPERATIONS.get(what, "record"))
         now = time.monotonic()
         self.times = [t for t in self.times if now - t < self.WINDOW_SECONDS] + [now]
         if (
@@ -531,11 +541,12 @@ class _StorageFailures:
             and now - self.notified_at >= self.NOTIFY_EVERY_SECONDS
         ):
             self.notified_at = now
-            await send_discord(
+            delivered = await send_discord(
                 f"[ssuAI 챗봇] 사용량 저장소 장애: 최근 10분 동안 {len(self.times)}건 실패"
                 f"(마지막: {what}). 이 동안 새 대화는 거절되고, 실패한 기록은 원장에서 빠집니다. "
                 "ssu-agent 로그의 'usage ' 항목을 확인해 주세요."
             )
+            observability.record_alert("storage", "storage", delivered)
 
 
 storage_failures = _StorageFailures()
@@ -586,6 +597,29 @@ async def drain(timeout: float) -> None:
         done, pending = await asyncio.wait(set(_background), timeout=timeout)
         if pending:
             logger.error("usage writes still pending at shutdown: count=%d", len(pending))
+
+
+async def today_summary(pool) -> tuple[float, int, int, int]:
+    """(service cost USD, turns, active users, users at a cap) for today, KST."""
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT"
+                " coalesce(sum(cost_microusd) FILTER (WHERE user_ref = %(g)s), 0),"
+                " coalesce(sum(turns) FILTER (WHERE user_ref = %(g)s), 0),"
+                " count(*) FILTER (WHERE user_ref <> %(g)s),"
+                " count(*) FILTER (WHERE user_ref <> %(g)s AND"
+                "   (cost_microusd >= %(cost_cap)s OR turns >= %(turn_cap)s))"
+                " FROM agent_usage_daily WHERE usage_day = %(day)s",
+                {
+                    "g": GLOBAL_REF,
+                    "day": kst_today(),
+                    "cost_cap": config.USAGE_USER_DAILY_USD * 1_000_000,
+                    "turn_cap": config.USAGE_USER_DAILY_TURNS,
+                },
+            )
+            cost, turns, users, capped = await cur.fetchone()
+    return _usd(float(cost)), int(turns), int(users), int(capped)
 
 
 # ── Operator CLI ──────────────────────────────────────────────────────────────
