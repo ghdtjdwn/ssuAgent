@@ -378,3 +378,13 @@ async def test_provider_link_check_times_out(monkeypatch: pytest.MonkeyPatch):
         await check_provider_link([slow_status], "secret", "SAINT", {})
         is ProviderLinkState.UNAVAILABLE
     )
+
+
+def test_ordinary_buttons_in_course_material_are_not_auth_guidance():
+    from ssu_agent.agents.auth_guard import contains_internal_auth_guidance
+
+    # A summary of a React lecture was replaced by the connect notice (live LMS eval).
+    assert not contains_internal_auth_guidance("버튼을 클릭하면 선택한 곡이 재생됩니다.")
+    assert not contains_internal_auth_guidance("onClick으로 버튼을 누르면 상태가 바뀝니다.")
+    assert contains_internal_auth_guidance("아래 로그인 버튼을 누르세요.")
+    assert contains_internal_auth_guidance("연결 버튼을 클릭해 주세요.")

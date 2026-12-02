@@ -316,7 +316,6 @@ async def test_real_supervisor_graph_suppresses_handoff_narration(monkeypatch) -
                     }
                 ],
             ),
-            AIMessage(content="도서관 에이전트에게 전달했습니다."),
             AIMessage(content="[도서관 에이전트] 좌석 예약은 도서관 로그인 후 이용할 수 있어요."),
         ]
     )

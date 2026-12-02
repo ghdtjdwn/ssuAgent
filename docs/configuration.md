@@ -88,16 +88,32 @@ python -m ssu_agent.usage whois          # 의심 학번을 입력받아 ref 계
 python -m ssu_agent.usage test-alert     # webhook 연결 확인
 ```
 
+개인정보 열람·삭제 요청과 일회성 정리는 같은 명령의 다음 하위 명령으로 처리한다(ADR 0030). 학번을
+인자로 주지 않으면 화면에 표시하지 않고 입력받는다. 질문·답변 본문은 `--show-text`일 때만 출력한다.
+
+```bash
+python -m ssu_agent.usage person [--days N] [--show-text]   # 접속 기록과 대화
+python -m ssu_agent.usage forget [--apply]                  # 기본은 dry run
+python -m ssu_agent.usage purge-academic-checkpoints [--apply]  # 배포 직후 한 번
+```
+
 ## 대화 데이터 수명
+
+무엇을 어디에 얼마 동안 두는지는 [저장하는 데이터](privacy.md)에 정리했다.
 
 | 변수 | 기본값 | 역할 |
 | --- | --- | --- |
+| `ACCESS_EVENT_RETENTION_DAYS` | `365` | `agent_access_events`(학번 식별 접속 기록) 보존 기간. `0` 이하는 자동 정리 비활성 |
+| `CHAT_LOG_RETENTION_DAYS` | `365` | `agent_conversations`(질문·답변, 학사 정보 조회 turn은 메타데이터만) 보존 기간. `0` 이하는 자동 정리 비활성 |
 | `AGENT_CONVERSATION_RETENTION_DAYS` | `30` | 마지막 접근 이후 checkpoint와 owner 보존 기간; `0` 이하는 자동 정리 비활성 |
 | `AGENT_RETENTION_CLEANUP_INTERVAL_SECONDS` | `3600` | bounded cleanup 실행 간격 |
 | `AGENT_RETENTION_CLEANUP_BATCH_SIZE` | `100` | 한 transaction에서 삭제할 최대 thread 수 |
 | `AGENT_STORAGE_TIMEOUT_SECONDS` | `2` | readiness와 storage lifecycle 작업의 시간 상한 |
 | `AGENT_CAPABILITY_SCRUB_BATCH_SIZE` | `500` | startup에서 legacy capability를 치환할 transaction당 row 상한 |
 | `AGENT_CAPABILITY_SCRUB_MAX_ROWS` | `100000` | 한 startup에서 치환할 총 row 안전 상한; 초과 잔여분이 있으면 startup 실패 |
+
+접속 기록 위치 header `X-Agent-Geo-Country`(ISO 두 글자)와 `X-Agent-Geo-City`(URL 인코딩)는 올바른
+`X-Agent-Key`를 가진 요청에서만 받는다. `AGENT_API_KEY`가 비어 있는 로컬 실행에서는 무시한다.
 
 `DELETE /agent/threads/{thread_id}`는 stream/resume과 같은 API key 및 owner 검증을 거친 뒤 LangGraph
 checkpoint 세 테이블을 한 transaction에서 삭제하고 owner 원문 없는 tombstone을 남긴다. concurrent
@@ -139,6 +155,12 @@ prompt 끝과 요청 끝에 prompt cache breakpoint를 둔다.
 | `METRICS_PORT` | `9464` | 공개 app과 분리된 Prometheus metrics listener. `0`이면 열지 않는다. compose에서 publish하지 않는다 |
 | `METRICS_BIND_ADDRESS` | `0.0.0.0` | 같은 Docker network의 수집기가 읽을 수 있도록 container 안의 모든 interface에 bind |
 | `LOG_FORMAT` | `json` | `json`이면 stdout에 한 줄씩 `ts`·`level`·`logger`·`msg`·`turn_id`를 쓴다. `text`는 이전 형식 |
+
+접속 기록 줄은 `LOG_FORMAT`과 무관하게 전용 logger `ssuai.access`가 stdout에 `{"kind":"access","v":1,`로
+시작하는 JSON으로 쓴다. 학번 대신 가명 `u:<ref>`(키가 없으면 `anon`)만 담는다. 줄과 DB 행이 queue에서
+버려지면 `ssuagent_records_dropped_total{record,reason}`이 오른다. reason은 `queue_full`, `write_failed`(DB가
+행을 거부), `stopped`(종료가 시작된 뒤 끝난 turn) 중 하나다. uvicorn 접근 로그의 `/agent/threads/<id>`는 thread
+id를 가려 쓴다.
 
 metric 이름과 label은 dashboard·알림 규칙의 계약이다. label에는 사용자 ref, thread id, 학번, 메시지, 도구
 인자가 들어가지 않는다. 로그의 `turn_id`는 turn마다 새로 만든 난수다. 예외는 종류(`exc_type`)만 남긴다.

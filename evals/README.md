@@ -46,6 +46,9 @@ ANTHROPIC_API_KEY=... uv run python evals/live_eval.py \
 - 질문마다 마지막 턴을 `tools_any`/`tools_none`/`route`/`must_contain_any`/`must_not_contain`과 모든
   질문에 공통인 금지 문자열(session id, 로그인 URL, routing marker)로 채점한다. 기준은 출력을 보기 전에
   정했다.
+- `requires_session` 질문 3개(LMS 마감 과제, 강의자료 요약, 강의계획서 평가 비율)는 로그인한 사용자의
+  ssuMCP session id를 담은 파일을 `--mcp-session-file`로 줄 때만 돌고, 없으면 건너뛴다. session은 그
+  질문에만 쓰고 출력하지 않는다. 읽기 도구만 쓰며 내보내기·승인 도구가 실행되면 실패로 채점한다.
 - 요약에는 통과 수, 턴 지연 p50/p95, usage 기반 비용과 cache read 비율이 나온다. `upstream_error_cases`에
   오른 질문은 ssuMCP 도구 자체가 실패한 경우라 모델 결과로 읽지 말고 `--only`로 다시 돌린다.
 
@@ -64,3 +67,22 @@ ANTHROPIC_API_KEY=... uv run python evals/live_eval.py \
 대체 모델 호출 0회다. 실패 1건은 의도한 연결 안내 문장이 금지 문자열에 걸린 경우다.
 
 결정과 해석은 [ADR 0027](../docs/adr/0027-claude-only-provider-selection.md)에 있다.
+
+### Evidence record — 2026-12-03 (LMS 읽기, 운영 MCP, 소유자 LMS session)
+
+`claude-haiku-5-5` effort low, `requires_session` 질문 3개.
+
+- 결과는 3/3 통과다. 질문당 지연은 7.06s, 30.05s, 5.49s이고 합계 비용은 $0.0861이다.
+- 강의자료 요약에서는 Haiku 호출이 응답 대기 10초 제한에 걸려 `claude-sonnet-5-5`가 이어받았다.
+  - 본문 3쪽을 읽었고, 그 turn의 비용이 $0.084였다.
+  - turn 비용 상한(0.15달러) 아래다.
+- 같은 날 앞선 시도에서 두 자료를 동시에 읽자 ssuMCP가 한쪽에 `BUSY`를 돌려줬다. 이 때문에 본문 읽기를
+  한 번에 하나씩 실행하도록 바꿨다.
+- Haiku 대체가 일어난 원인을 따로 쟀다. 같은 요약 질문을 Haiku로 10회 돌렸다.
+  - LMS agent 호출 30회의 첫 chunk는 0.49~1.14초, chunk 사이 최대 간격은 0.84초였다. 대체는 0회였다.
+  - 그래서 위 대체는 긴 입력 때문이 아니라 첫 LMS 호출의 일시적 지연이었다. LMS 전용 timeout은 두지 않았다
+    (ADR 0030 결정 12).
+  - 같은 측정의 첫 5회 중 4회는 요약이 연결 안내 문장으로 바뀌었다. 강의 내용의 "버튼을 클릭"을 로그인 안내로
+    오인한 검사 때문이었고, 고친 뒤 5회는 모두 정상이었다.
+- 강의계획서 질문에서는 그 과목의 강의계획서 본문이 외부 콘텐츠 링크뿐이었다. 모델은 평가 비율을 확인할 수
+  없다고 답했다.

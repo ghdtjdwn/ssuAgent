@@ -79,6 +79,7 @@ from ssu_agent.llm_factory import (
     get_llm_sequence,
     log_fallback_served,
     log_provider_failure,
+    now_message,
     system_message,
 )
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
@@ -134,6 +135,13 @@ _LMS_NAMES = {
     "prepare_lms_material_export",
     "confirm_lms_material_export",
     "export_all_lms_materials",
+    # course texts: material bodies, assignments, announcements, syllabus
+    "read_lms_material",
+    "get_lms_course_assignments",
+    "read_lms_assignment",
+    "get_lms_announcements",
+    "read_lms_announcement",
+    "read_lms_syllabus",
 }
 _AUTH_NAMES = {"start_auth", "get_auth_status", "logout_provider", "logout_all"}
 
@@ -170,7 +178,9 @@ SUPERVISOR_ATTEMPT_EVENT = "supervisor_attempt"
 
 
 def _make_routing_tools() -> list[BaseTool]:
-    @tool
+    # return_direct ends the supervisor's ReAct loop at the routing marker. Without
+    # it the model was called once more after every hand-off, only to narrate it.
+    @tool(return_direct=True)
     def transfer_to_library_agent(query: str) -> str:
         """Transfer to Library Agent.
 
@@ -180,7 +190,7 @@ def _make_routing_tools() -> list[BaseTool]:
         """
         return f"{_ROUTE_PREFIX}library_agent"
 
-    @tool
+    @tool(return_direct=True)
     def transfer_to_academic_agent(query: str) -> str:
         """Transfer to Academic Agent.
 
@@ -191,13 +201,15 @@ def _make_routing_tools() -> list[BaseTool]:
         """
         return f"{_ROUTE_PREFIX}academic_agent"
 
-    @tool
+    @tool(return_direct=True)
     def transfer_to_lms_agent(query: str) -> str:
         """Transfer to LMS Agent.
 
         Use for: assignments, LMS terms, deadlines, LMS dashboard
         (학사 대시보드 - 과제 마감·시험 일정·공지 통합 조회), LMS course list (과목 목록 조회),
-        LMS materials list (강의자료 목록 조회), and LMS non-video material ZIP export
+        LMS materials list (강의자료 목록 조회), reading or summarizing a lecture material,
+        assignment description, course announcement or syllabus (강의자료 요약, 과제 설명,
+        과목 공지, 강의계획서·평가 비율), and LMS non-video material ZIP export
         (비영상 자료 ZIP 내보내기).
         Provide `query` with the user's specific request.
         """
@@ -282,8 +294,8 @@ _SUPERVISOR_PROMPT = """당신은 숭실대학교 AI 어시스턴트입니다.
 2. 도서관(library), 학사(academic), LMS 관련 전문 질문은 해당 에이전트로 전달합니다:
    - 도서관 좌석/예약/도서 → transfer_to_library_agent
    - 성적/졸업/장학/학칙 → transfer_to_academic_agent
-   - LMS 과제, 마감일, 시험 일정, 공지사항(대시보드), 강의자료 조회 및
-     비영상 자료 ZIP 내보내기(LMS 다운로드) → transfer_to_lms_agent
+   - LMS 과제, 마감일, 시험 일정, 공지사항(대시보드), 강의자료 조회·요약, 과목 공지,
+     강의계획서, 비영상 자료 ZIP 내보내기(LMS 다운로드) → transfer_to_lms_agent
 
 LMS 강의자료 내보내기 플로우 안내:
 사용자가 LMS 강의자료 다운로드나 내보내기를 요청하면 transfer_to_lms_agent로
@@ -458,6 +470,10 @@ async def build_supervisor_graph(
     if all_tools is None:
         client = create_mcp_client()
         all_tools = wrap_mcp_tools_for_retry(await client.list_tools())
+        # A renamed or removed ssuMCP tool silently drops out of its agent otherwise.
+        missing = (_ACADEMIC_NAMES | _LMS_NAMES | _LIBRARY_NAMES) - {t.name for t in all_tools}
+        if missing:
+            logger.error("routed tools missing from ssuMCP: %s", ", ".join(sorted(missing)))
 
     if checkpointer is None:
         from langgraph.checkpoint.memory import MemorySaver
@@ -492,12 +508,16 @@ async def build_supervisor_graph(
             **config,
             "tags": [*(config.get("tags") or []), "supervisor_llm"],
         }
-        input_messages = sanitize_tool_pairing(
-            sanitize_messages_for_model(
-                _supervisor_model_messages(state["messages"]),
-                request_mcp_session_id(state),
-            )
-        )
+        input_messages = [
+            # Follows create_agent's cached system prompt; never checkpointed.
+            now_message(),
+            *sanitize_tool_pairing(
+                sanitize_messages_for_model(
+                    _supervisor_model_messages(state["messages"]),
+                    request_mcp_session_id(state),
+                )
+            ),
+        ]
         input_message_count = len(input_messages)
         for idx, react in enumerate(supervisor_reacts):
             model = llm_seq[idx]

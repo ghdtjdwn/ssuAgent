@@ -42,7 +42,12 @@ browser
   ssuMCP's tools and splits them by domain; each specialist uses only its domain's tools.
 - A LangGraph PostgreSQL checkpointer persists conversations and interrupts. An HMAC digest of the
   verified principal (SHA-256 when `USAGE_HMAC_KEY` is unset) is bound to `thread_id`, preventing another user from reading, resuming, or deleting it. The
-  live MCP bearer capability stays in request context and is not checkpointed.
+  live MCP bearer capability stays in request context and is not checkpointed. An answer built from
+  grades or academic records is checkpointed only as a stand-in sentence.
+- The LMS specialist reads lecture materials, assignment descriptions, course announcements, and
+  syllabi through ssuMCP's read tools, at most three body reads per question and one at a time.
+- Routing tools (`transfer_to_*`) are `return_direct`, so a routed turn calls the supervisor model
+  once. Supervisor and sub-agent requests carry the current Korean time after the cached prompt.
 - Library writes interrupt after `prepare_*` and resume with `confirm_action` only after explicit
   approval in ssuAI.
 - The default LLM is Claude only: `claude-haiku-5-5` (effort `low`) answers, and when it is
@@ -104,6 +109,24 @@ The chat runs on the operator's Anthropic key, so usage is recorded and capped p
 - Operators run `python -m ssu_agent.usage top | show u:<ref> | whois | test-alert` in the container.
   `whois` reads the student id without echoing it and prints only the ref.
 
+## Stored data
+
+See [ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md) and
+[stored data](docs/privacy.md) (both Korean).
+
+- **Access events (1 year)**: one per turn and resume.
+  - stdout gets a `{"kind":"access",…}` line with only the pseudonym `u:<ref>`. Only this line leaves
+    the VM, through the log collector.
+  - `agent_access_events` gets a row that includes the student id.
+  - Both carry route, outcome, duration, tokens, cost, and the country and city sent by the web proxy.
+- **Questions and answers (1 year)**: one `agent_conversations` row per admitted turn. A turn that
+  called a u-SAINT or LMS lookup tool (`ssu_agent/privacy.py`) keeps only time, route, tool
+  names, and outcome, without text.
+- **Not stored**: u-SAINT and LMS lookup results, school-system passwords and sessions, IP
+  addresses. The question of such a turn stays only in the 30-day conversation context.
+- Access and deletion: `python -m ssu_agent.usage person [--show-text]`, `forget [--apply]` (dry run
+  by default).
+
 ## Engineering evidence
 
 | Problem | Implementation and verification |
@@ -116,6 +139,7 @@ The chat runs on the operator's Anthropic key, so usage is recorded and capped p
 | Provider-specific tool-call formats and cascading failures | Configuration-driven provider sequence, an in-Claude fallback model, and agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0027](docs/adr/0027-claude-only-provider-selection.md) |
 | Runaway spend on a personal API key | Atomic admission counting, one turn per caller, per-turn cost ceiling, daily caps and alerts — [ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md) · [usage tests](tests/test_usage.py) |
 | No view of usage, errors, or latency | Internal-only metrics listener and JSON logs — [ADR 0029](docs/adr/0029-internal-metrics-and-json-logs.md) · [observability tests](tests/test_observability.py) |
+| Keeping the privacy notice's retention and no-storage promises in code | Access events as a pseudonymous stdout line and a student-id DB row, no text for academic-record turns, a stand-in in checkpoints, and a test against ssuMCP's tool inventory — [ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md) · [privacy tests](tests/test_privacy.py) |
 | Handoffs duplicating answers or choosing the wrong tool | Routing and safety evaluation sets — [routing eval](tests/test_eval_routing.py) · [safety eval](tests/test_eval_safety.py) |
 | Deployment of an unverified image | ARM64 image publication follows Ruff, formatting, and pytest; pull requests also run `import ssu_agent.main` inside the built image — [CI workflow](.github/workflows/ci.yml) · [deployment guide](docs/deploy.md) |
 | Static security regressions and stale dependencies | CodeQL v4 Python analysis — [CodeQL](.github/workflows/codeql.yml) |
@@ -141,8 +165,8 @@ uv run uvicorn ssu_agent.main:app --host 0.0.0.0 --port 8000
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest                     # 443 passed, 18 skipped as of 2026-12-02
-# including PostgreSQL integration tests (disposable database): 461 passed
+uv run pytest                     # 490 passed, 28 skipped as of 2026-12-02
+# including PostgreSQL integration tests (disposable database): 518 passed
 SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test uv run pytest
 uv run pytest tests/test_eval_routing.py
 ```
@@ -183,7 +207,7 @@ main merge → CI (Ruff, pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
   compose network and never exposed through the public port or the reverse proxy. They cover turns,
   models, tokens, cost, tools, HITL, alerts, and today's ledger values.
 - Logs are one JSON object per line (`ts`, `level`, `logger`, `msg`, `turn_id`); `LOG_FORMAT=text`
-  switches back to text.
+  switches back to text. Access-event lines start with `{"kind":"access","v":1,` instead.
 - The [deployment guide](docs/deploy.md) (Korean) lists what to check when a deploy did not land.
 
 ## Documentation
@@ -191,6 +215,7 @@ main merge → CI (Ruff, pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - [Documentation map](docs/README.md)
 - [Architecture and trust boundaries](docs/architecture.md) (Korean)
 - [Configuration and environment variables](docs/configuration.md) (Korean)
+- [Stored data and retention](docs/privacy.md) (Korean)
 - [Docker Compose deployment and operational verification](docs/deploy.md) (Korean)
 - [Operational incident records](docs/troubleshooting.md) (Korean)
 - [ADR index](docs/adr/README.md) (Korean)

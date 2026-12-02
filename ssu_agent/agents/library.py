@@ -77,6 +77,7 @@ from ssu_agent.llm_factory import (
     get_llm_sequence,
     log_fallback_served,
     log_provider_failure,
+    now_message,
     system_message,
 )
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
@@ -754,7 +755,8 @@ def build_library_agent(
             provider = _provider_label(_llm)
             try:
                 llm_with_tools = _llm.bind_tools(model_tools)
-                history = [system_message(_llm, prompt), *input_messages[1:]]
+                history = [system_message(_llm, prompt), now_message(), *input_messages[1:]]
+                new_from = len(history)  # model output starts here
 
                 for step in range(6):
                     response = await llm_with_tools.ainvoke(history, config=config)
@@ -846,7 +848,7 @@ def build_library_agent(
 
                 output_messages = strip_thinking_blocks(
                     sanitize_messages_for_model(
-                        history[len(input_messages) :],
+                        history[new_from:],
                         mcp_session_id,
                     )
                 )

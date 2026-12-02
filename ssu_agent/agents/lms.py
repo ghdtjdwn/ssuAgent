@@ -39,6 +39,18 @@ _SYSTEM_PROMPT_BASE = """당신은 숭실대학교 LMS(Canvas) 전문 AI 어시�
     prepare_lms_material_export → confirm_lms_material_export 순서로 처리하세요.
   - confirm_lms_material_export는 ZIP 작업을 시작하고 브라우저 다운로드 링크를 반환합니다.
 영상·오디오 파일은 절대 포함되지 않음.
+- 과제: 마감·미제출 목록은 get_my_assignments 또는 get_lms_dashboard로 답하세요.
+  제출 상태·점수·배점, 지난 과제가 필요할 때만 get_lms_course_assignments(scope=all 가능),
+  과제 설명 전문은 read_lms_assignment.
+- 과목 공지: get_lms_announcements로 목록을 보고, 전문이 필요할 때만 read_lms_announcement.
+- 강의계획서(평가 비율·주차 계획): read_lms_syllabus(course_id).
+- 강의자료 본문 읽기·요약: get_my_lms_courses(필요하면 get_my_lms_materials)로 content_id를 찾은 뒤
+  read_lms_material. 응답의 truncated가 true면 nextCursor로 이어 읽을 수 있지만, 본문 읽기
+  (read_*)는 질문 하나에 최대 3번입니다. READ_LIMIT을 받았거나 끝까지 읽지 못했으면
+  읽은 범위(페이지·슬라이드)를 밝히고 나머지는 읽지 않았다고 말하세요.
+- textAvailable이 false이거나 UNSUPPORTED_FORMAT이면 본문을 읽을 수 없는 자료라고 말하고
+  ZIP 내보내기를 안내하세요. LMS_API_UNAVAILABLE이면 LMS가 지금 그 정보를 주지 않는다고 말하세요.
+- 읽지 않은 자료·과제·공지의 내용을 짐작해 말하지 마세요. 강의 영상·음성은 서버가 읽지 않습니다.
 
 대화 규칙: 가장 최근 사용자 메시지의 LMS 요청만 답하세요. 이전 턴에서 이미 답한 다른 영역의
 요청을 다시 정리하거나 담당 범위가 아니라고 언급하지 마세요.
@@ -53,6 +65,15 @@ _SYSTEM_PROMPT_BASE = """당신은 숭실대학교 LMS(Canvas) 전문 AI 어시�
 export_all_lms_materials 또는 prepare_lms_material_export의 결과를 먼저 받은 뒤
 confirm_lms_material_export를 다음 턴에 호출하세요. prepare/export와 confirm을 같은
 도구 호출 묶음에 넣으면 안 됩니다."""
+
+# Paged body reads per question. A page is up to ~12K characters, so three keep a
+# Haiku turn near a cent; past AGENT_TURN_MAX_USD the turn stops with TURN_BUDGET.
+_READ_LIMIT = 3
+_READ_TOOL_NAMES = frozenset(
+    {"read_lms_material", "read_lms_assignment", "read_lms_announcement", "read_lms_syllabus"}
+)
+# A body read takes list -> (materials) -> read -> answer, one more step than a list.
+_MAX_TOOL_TURNS = 5
 
 _LMS_LOGIN_MESSAGE = (
     "LMS 개인 데이터는 u-SAINT·LMS 연결 후 확인할 수 있어요. 화면 상단의 ‘연결’을 열어 "
@@ -153,7 +174,9 @@ def _build_lms_prompt(authenticated: bool) -> str:
             "자동으로 주입합니다. "
             "절대 로그인을 다시 요청하지 마세요. 과제·강의자료·대시보드 질문에는 해당 도구"
             "(get_my_assignments, get_my_lms_terms, get_lms_dashboard, get_my_lms_courses, "
-            "get_my_lms_materials, export_all_lms_materials, prepare_lms_material_export, "
+            "get_my_lms_materials, read_lms_material, get_lms_course_assignments, "
+            "read_lms_assignment, get_lms_announcements, read_lms_announcement, "
+            "read_lms_syllabus, export_all_lms_materials, prepare_lms_material_export, "
             "confirm_lms_material_export)를 "
             "지금 즉시 호출하고, 그 결과로 답하세요. 내부 인증 값이나 로그인 링크를 사용자에게 "
             "보여주거나 직접 알려 달라고 요청하지 마세요."
@@ -220,6 +243,9 @@ def build_lms_agent(
             terminal_tool_result_formatter=_format_lms_export_confirmation,
             standalone_tool_names={"confirm_lms_material_export"},
             private_tool_call_budget=(1 if provider_state is ProviderLinkState.DEGRADED else None),
+            read_tool_names=_READ_TOOL_NAMES,
+            read_call_limit=_READ_LIMIT,
+            max_tool_turns=_MAX_TOOL_TURNS,
         )
 
     graph = StateGraph(SsuAgentState)
