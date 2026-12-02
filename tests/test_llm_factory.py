@@ -105,3 +105,11 @@ def test_groq_and_openrouter_models_come_from_config(monkeypatch: pytest.MonkeyP
 def test_default_groq_and_openrouter_models():
     assert config.GROQ_MODEL == "openai/gpt-oss-120b"
     assert config.OPENROUTER_MODEL == "openrouter/free"
+
+
+def test_groq_does_not_retry_so_a_rate_limit_falls_through(monkeypatch: pytest.MonkeyPatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setattr(config, "GROQ_API_KEY", "test-groq-key")
+
+    (groq,) = llm_factory.get_llm_sequence()
+    assert groq.max_retries == 0
