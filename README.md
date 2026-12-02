@@ -42,7 +42,12 @@ browser
 - LangGraph PostgreSQL checkpointer가 대화와 interrupt 상태를 저장한다. 검증된 principal의 HMAC
   digest(`USAGE_HMAC_KEY`가 없으면 SHA-256)와 `thread_id`를 결합해 다른 사용자의 checkpoint
   읽기·resume·삭제를 차단한다. MCP bearer capability는
-  요청 실행 context에만 두고 checkpoint에는 저장하지 않는다.
+  요청 실행 context에만 두고 checkpoint에는 저장하지 않는다. 성적·학사 정보로 만든 답변도
+  checkpoint에는 대체 문장으로만 남는다.
+- LMS specialist는 강의자료·과제 설명·과목 공지·강의계획서 본문을 ssuMCP의 읽기 도구로 읽는다. 본문
+  읽기는 질문당 3번까지, 한 번에 하나씩이다.
+- routing 도구(`transfer_to_*`)는 `return_direct`라서 routing된 turn의 supervisor 모델 호출은 한 번이다.
+  supervisor와 하위 agent의 요청에는 캐시되는 prompt 뒤에 현재 한국 시각이 붙는다.
 - 도서관 write는 `prepare_*` 결과에서 graph를 interrupt하고, ssuAI의 명시적 승인 이후에만
   `confirm_action`으로 재개한다.
 - 기본 LLM은 Claude만 쓴다. `claude-haiku-5-5`(effort `low`)가 답하고, 한도·과부하·장애로 실패하면
@@ -99,6 +104,22 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 - 운영자는 컨테이너에서 `python -m ssu_agent.usage top | show u:<ref> | whois | test-alert`로 사용량을
   확인한다. `whois`는 학번을 화면에 표시하지 않고 입력받아 ref만 계산한다.
 
+## 저장하는 데이터
+
+[ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md)과
+[저장하는 데이터 문서](docs/privacy.md)가 기준이다.
+
+- **접속 기록(1년)**: turn과 resume마다 한 건씩 남긴다.
+  - stdout에는 가명 `u:<ref>`만 담은 `{"kind":"access",…}` 줄을 쓴다. 이 줄만 수집기를 거쳐 VM 밖으로
+    나간다.
+  - `agent_access_events`에는 학번을 포함한 행을 쓴다.
+  - 담는 값은 route, 결과, 처리 시간, token, 비용, 웹 proxy가 보낸 국가·도시다.
+- **질문과 답변(1년)**: 입장한 turn마다 `agent_conversations`에 남긴다. u-SAINT·LMS 조회 도구
+  (`ssu_agent/privacy.py`)를 부른 turn은 본문 없이 시각, route, 도구 이름, 결과만 남긴다.
+- **저장하지 않는 것**: u-SAINT·LMS 조회 결과, 학교 시스템 비밀번호와 세션, IP 주소. 조회 turn의 질문 문장은
+  30일 대화 맥락에만 남는다.
+- 열람과 삭제: `python -m ssu_agent.usage person [--show-text]`, `forget [--apply]`(기본 dry run).
+
 ## 엔지니어링 근거
 
 | 문제 | 구현과 검증 근거 |
@@ -111,6 +132,7 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 | provider별 tool-call 형식 차이와 장애 전파 | 설정 기반 provider sequence, Claude 대체 모델, agent-local fallback — [factory tests](tests/test_llm_factory.py) · [ADR 0027](docs/adr/0027-claude-only-provider-selection.md) |
 | 개인 API 키의 비용 폭주 | 입장 시 원자적 turn 계수, 호출자당 1 turn, turn 비용 상한, 일일 한도와 알림 — [ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md) · [usage tests](tests/test_usage.py) |
 | 사용량·오류·지연을 볼 수 없는 운영 | 내부 전용 metrics listener와 JSON 로그 — [ADR 0029](docs/adr/0029-internal-metrics-and-json-logs.md) · [observability tests](tests/test_observability.py) |
+| 처리방침의 보관·비저장 약속을 코드가 지키는지 | 가명 stdout 줄과 학번 DB 행의 접속 기록, 학사 정보 turn의 본문 제외와 checkpoint 대체 문장, ssuMCP 도구 목록 대조 테스트 — [ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md) · [privacy tests](tests/test_privacy.py) |
 | handoff가 답변을 중복하거나 잘못된 도구를 고르는 문제 | routing/safety 평가 세트 — [routing eval](tests/test_eval_routing.py) · [safety eval](tests/test_eval_safety.py) |
 | 검증되지 않은 이미지의 자동 배포 | Ruff·format·pytest 뒤 ARM64 image publish, PR에서는 빌드한 이미지 안에서 `import ssu_agent.main` smoke 실행 — [CI workflow](.github/workflows/ci.yml) · [deployment guide](docs/deploy.md) |
 | 정적 보안 회귀와 stale dependency | CodeQL v4 Python 분석 — [CodeQL](.github/workflows/codeql.yml) |
@@ -136,8 +158,8 @@ uv run uvicorn ssu_agent.main:app --host 0.0.0.0 --port 8000
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest                     # 2026-12-02 기준 443 passed, 18 skipped
-# PostgreSQL 통합 테스트까지(일회용 DB): 461 passed
+uv run pytest                     # 2026-12-02 기준 490 passed, 28 skipped
+# PostgreSQL 통합 테스트까지(일회용 DB): 518 passed
 SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test uv run pytest
 uv run pytest tests/test_eval_routing.py
 ```
@@ -176,6 +198,7 @@ main merge → CI (Ruff·pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - metrics는 별도 listener `:9464/metrics`에서만 제공한다. compose network 안의 수집기만 읽으며, 공개
   port와 reverse proxy로는 노출되지 않는다. 턴·모델·token·비용·도구·HITL·알림과 오늘의 원장 값을 담는다.
 - 로그는 한 줄에 JSON 하나(`ts`, `level`, `logger`, `msg`, `turn_id`)다. `LOG_FORMAT=text`로 바꿀 수 있다.
+  접속 기록 줄은 이와 별도로 `{"kind":"access","v":1,`로 시작한다.
 - 배포가 반영되지 않았을 때의 확인 순서는 [배포 문서](docs/deploy.md)에 있다.
 
 ## 문서
@@ -183,6 +206,7 @@ main merge → CI (Ruff·pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - [문서 지도](docs/README.md)
 - [아키텍처와 신뢰 경계](docs/architecture.md)
 - [설정과 환경 변수](docs/configuration.md)
+- [저장하는 데이터와 보존 기간](docs/privacy.md)
 - [Docker Compose 배포와 운영 검증](docs/deploy.md)
 - [운영 장애 기록](docs/troubleshooting.md)
 - [ADR 색인](docs/adr/README.md)

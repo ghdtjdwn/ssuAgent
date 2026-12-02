@@ -95,8 +95,9 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ssu_agent import config, observability, usage
+from ssu_agent import config, observability, privacy, records, usage
 from ssu_agent.agents.auth_guard import contains_internal_auth_guidance
+from ssu_agent.agents.react_loop import AGENT_TEXT_EVENT
 from ssu_agent.mcp_client import create_mcp_client, mcp_failure_log_fields
 from ssu_agent.supervisor.graph import SUPERVISOR_ATTEMPT_EVENT, build_supervisor_graph
 from ssu_agent.supervisor.state import bind_request_mcp_session_id
@@ -116,6 +117,7 @@ _ssu_logger.propagate = False
 # uvicorn has configured its loggers before it imports this module, so its own
 # lines ("Started server process", access log) get the same format from here on.
 observability.apply_log_format()
+logging.getLogger("uvicorn.access").addFilter(observability.ThreadIdMask())
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +199,12 @@ _TOOL_LABELS: dict[str, str] = {
     "export_all_lms_materials": "전체 강의자료 내보내기 준비 중...",
     "prepare_lms_material_export": "강의자료 내보내기 준비 중...",
     "confirm_lms_material_export": "강의자료 내보내기 확정 중...",
+    "read_lms_material": "강의자료 읽는 중...",
+    "get_lms_course_assignments": "과제 현황 조회 중...",
+    "read_lms_assignment": "과제 설명 읽는 중...",
+    "get_lms_announcements": "과목 공지 조회 중...",
+    "read_lms_announcement": "과목 공지 읽는 중...",
+    "read_lms_syllabus": "강의계획서 읽는 중...",
     # 학사일정 · 학칙/졸업/장학 근거
     "get_academic_calendar": "학사일정 조회 중...",
     "find_academic_calendar_events": "학사일정 검색 중...",
@@ -259,6 +267,7 @@ async def _lifespan(app: FastAPI):
             _pool = pool
             _checkpointer = checkpointer
             _graph = await build_supervisor_graph(checkpointer=checkpointer)
+            records.start(pool)
             cleanup_task = asyncio.create_task(_retention_loop())
             alert_task = asyncio.create_task(_alert_retry_loop())
             gauge_task = asyncio.create_task(_ledger_gauge_loop())
@@ -271,6 +280,7 @@ async def _lifespan(app: FastAPI):
                         await task
                 # Turns finishing during shutdown still have usage to write.
                 await usage.drain(timeout=5.0)
+                await records.stop(timeout=5.0)
         finally:
             _graph = None
             _pool = None
@@ -387,6 +397,9 @@ async def _setup_thread_owners(pool: AsyncConnectionPool) -> None:
                 )
                 # ADR 0028 per-user daily usage ledger, pruned by the retention loop.
                 await cur.execute(usage.TABLE_DDL)
+                # ADR 0030 access events and conversation store.
+                for statement in records.TABLE_DDL:
+                    await cur.execute(statement)
                 await cur.execute(
                     """
                     CREATE OR REPLACE FUNCTION ssuagent_checkpoint_lifecycle_fence()
@@ -993,6 +1006,15 @@ async def _retention_loop() -> None:
                     logger.info("usage retention deleted %d daily row(s)", removed)
         except Exception as exc:
             logger.warning("usage retention cleanup failed: type=%s", type(exc).__name__)
+        try:
+            if _pool is not None:
+                removed = await asyncio.wait_for(
+                    records.cleanup(_pool), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS * 5
+                )
+                if removed:
+                    logger.info("chat record retention deleted %d row(s)", removed)
+        except Exception as exc:
+            logger.warning("chat record retention cleanup failed: type=%s", type(exc).__name__)
 
 
 # ── Request / response models ─────────────────────────────────────────────────
@@ -1280,7 +1302,14 @@ async def _admission(ref: str | None) -> dict | None:
     return {"code": usage.LIMIT_CODE, "scope": hit.scope, "message": hit.message}
 
 
-async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, admit: bool = True):
+async def _metered(
+    frames,
+    usage_ref: str | None,
+    *,
+    caller: str | None = None,
+    admit: bool = True,
+    request: records.ChatRequest | None = None,
+):
     """Admit one turn, pass its SSE frames through, then record its LLM usage.
 
     Admission runs inside the stream so its slots are always released by the
@@ -1289,6 +1318,7 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
     socket) and AGENT_MAX_CONCURRENT_TURNS overall bound how far concurrent turns
     can pass a cap. Usage is recorded from a background task, so
     a cancelled turn is still charged once; its turn was counted at admission.
+    Every turn, refused ones included, leaves an access event (ADR 0030).
     """
     global _running_turns
     turn = usage.TurnUsage()
@@ -1297,6 +1327,7 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
     observability.turn_trace.set(trace)
     observability.turn_id.set(uuid.uuid4().hex[:16])  # random; never from the user
     started: float | None = None
+    received = time.monotonic()
     caller = usage_ref or caller
     holds_slot = holds_caller = admitted = False
     try:
@@ -1335,6 +1366,18 @@ async def _metered(frames, usage_ref: str | None, *, caller: str | None = None, 
             usage.record_in_background(_pool, usage_ref, turn, count_turn=False)
         duration = time.monotonic() - started if started is not None else None
         observability.record_turn(trace.route, trace.outcome, duration)
+        records.record_chat(
+            request or records.ChatRequest(),
+            records.ChatResult(
+                route=trace.route,
+                outcome=trace.outcome,
+                duration_ms=round((time.monotonic() - received) * 1000),
+                admitted=admitted,
+                usage=turn,
+                tools=trace.tools,
+                answer="".join(trace.answer),
+            ),
+        )
 
 
 def _tool_outcome(output: object) -> str:
@@ -1363,6 +1406,11 @@ async def _stream_graph(
     if trace.route == "none":
         trace.route = "supervisor"  # until a handoff names the sub-agent
     stripper = _FunctionTagStripper()
+
+    def text_frame(content: str) -> str:
+        trace.answer.append(content)  # the answer as the client received it
+        return _sse({"type": "text", "content": content})
+
     streamed_message_ids: set[str] = set()
     # Supervisor text is held, not streamed live: when it routes to a sub-agent it
     # tends to also emit a filler narration ("...에이전트에게 전달했습니다") that must
@@ -1393,6 +1441,13 @@ async def _stream_graph(
                 # not hide the new attempt's direct answer.
                 supervisor_routed = False
                 supervisor_buf = ""
+
+            elif etype == "on_custom_event" and name == AGENT_TEXT_EVENT:
+                # A code-built sub-agent answer whose checkpointed copy is redacted.
+                subagent_buf = ""
+                cleaned = stripper.feed(str((event.get("data") or {}).get("text", "")))
+                if cleaned:
+                    yield text_frame(cleaned)
 
             elif etype == "on_chat_model_start":
                 if "supervisor_llm" in (event.get("tags") or []):
@@ -1463,6 +1518,7 @@ async def _stream_graph(
                         yield _sse(_handoff_payload(agent))
                 else:
                     turn.tool_calls += 1
+                    trace.tools.append(name)
                     subagent_buf = ""  # drop the sub-agent's pre-tool narration
                     label = _TOOL_LABELS.get(name, name)
                     yield _sse({"type": "tool", "name": name, "label": label})
@@ -1486,7 +1542,7 @@ async def _stream_graph(
                     subagent_buf = ""
                     tail = stripper.flush()
                     if tail:
-                        yield _sse({"type": "text", "content": tail})
+                        yield text_frame(tail)
                     trace.outcome = "interrupted"
                     observability.record_hitl("interrupt")
                     yield _sse({"type": "interrupt", "data": interrupt_data})
@@ -1509,6 +1565,10 @@ async def _stream_graph(
                             content = msg.content if isinstance(msg.content, str) else ""
                             if not content or msg.tool_calls:
                                 continue
+                            if privacy.REDACTED_ANSWER in content:
+                                # The checkpointed stand-in for an answer built from
+                                # academic records; the client already has the answer.
+                                continue
                             if msg_id:
                                 streamed_message_ids.add(msg_id)
                             # A graph-generated reply supersedes any buffered raw
@@ -1519,7 +1579,7 @@ async def _stream_graph(
                                 content = _STREAM_AUTH_FALLBACK
                             cleaned = stripper.feed(content)
                             if cleaned:
-                                yield _sse({"type": "text", "content": cleaned})
+                                yield text_frame(cleaned)
 
     except Exception as exc:
         # Do not reflect or log exception text: upstream adapter errors can
@@ -1565,16 +1625,16 @@ async def _stream_graph(
             supervisor_buf = _STREAM_AUTH_FALLBACK
         cleaned = stripper.feed(supervisor_buf)
         if cleaned:
-            yield _sse({"type": "text", "content": cleaned})
+            yield text_frame(cleaned)
     if subagent_buf:
         if contains_internal_auth_guidance(subagent_buf):
             subagent_buf = _STREAM_AUTH_FALLBACK
         cleaned = stripper.feed(subagent_buf)
         if cleaned:
-            yield _sse({"type": "text", "content": cleaned})
+            yield text_frame(cleaned)
     tail = stripper.flush()
     if tail:
-        yield _sse({"type": "text", "content": tail})
+        yield text_frame(tail)
     trace.outcome = "ok"
     yield _sse({"type": "done"})
 
@@ -1614,6 +1674,32 @@ async def _has_pending_interrupt(config: dict) -> bool:
     return any(task.interrupts for task in snapshot.tasks)
 
 
+_REFUSAL_REASONS = {
+    401: "login_required",
+    403: "forbidden",
+    409: "no_pending_action",
+    410: "deleted",
+}
+
+
+def _chat_request(
+    request: Request, principal: str | None, thread_id: str | None, question: str | None = None
+) -> records.ChatRequest:
+    country, city = records.geo_from_headers(request.headers, request.headers.get("x-agent-key"))
+    return records.ChatRequest(
+        principal=principal,
+        thread_id=thread_id,
+        question=question,
+        geo_country=country,
+        geo_city=city,
+        rid=records.request_id(request.headers),
+    )
+
+
+def _record_refusal(info: records.ChatRequest, reason: str, route: str = "none") -> None:
+    records.record_chat(info, records.ChatResult(route=route, outcome=reason))
+
+
 def _require_principal(principal: str | None) -> None:
     """Login gate (ADR 0028): only the keyed ssuAI proxy can supply a principal."""
     if config.AGENT_REQUIRE_PRINCIPAL and not principal:
@@ -1625,11 +1711,18 @@ def _require_principal(principal: str | None) -> None:
 @limiter.limit(lambda: config.AGENT_RATE_LIMIT)
 async def stream_agent(request: Request, req: AgentRequest):
     """Start or continue a conversation. Streams SSE events."""
-    _require_principal(req.principal)
     thread_id = req.thread_id or str(uuid.uuid4())
-    if not await _bounded_storage(
-        claim_or_verify_thread_owner(thread_id, req.mcp_session_id, req.principal)
-    ):
+    info = _chat_request(request, req.principal, thread_id, req.message)
+    try:
+        _require_principal(req.principal)
+        stored = await _bounded_storage(
+            claim_or_verify_thread_owner(thread_id, req.mcp_session_id, req.principal)
+        )
+    except HTTPException as exc:
+        _record_refusal(info, _REFUSAL_REASONS.get(exc.status_code, "service_busy"))
+        raise
+    if not stored:
+        _record_refusal(info, "service_busy")
         return _busy_response({"X-Thread-Id": thread_id})
     initial_state = {
         "messages": [{"role": "user", "content": req.message}],
@@ -1646,6 +1739,7 @@ async def stream_agent(request: Request, req: AgentRequest):
             _stream_graph(initial_state, config, req.mcp_session_id),
             usage.user_ref(req.principal),
             caller=_rate_limit_identity(request),
+            request=info,
         ),
         media_type="text/event-stream",
         headers={
@@ -1666,21 +1760,29 @@ async def resume_agent(request: Request, req: ResumeRequest):
     returns the resume payload; approval calls confirm_action and denial emits
     the cancellation message.
     """
-    _require_principal(req.principal)
     config = {"configurable": {"thread_id": req.thread_id}}
+    info = _chat_request(request, req.principal, req.thread_id)
     pending: list[bool] = []
 
     async def owner_and_pending() -> None:
         await claim_or_verify_thread_owner(req.thread_id, req.mcp_session_id, req.principal)
         pending.append(await _has_pending_interrupt(config))
 
-    if not await _bounded_storage(owner_and_pending()):
+    try:
+        _require_principal(req.principal)
+        stored = await _bounded_storage(owner_and_pending())
+    except HTTPException as exc:
+        _record_refusal(info, _REFUSAL_REASONS.get(exc.status_code, "service_busy"), "resume")
+        raise
+    if not stored:
+        _record_refusal(info, "service_busy", "resume")
         return _busy_response({})
     # Resume exists only to answer a pending approval. Without one, a resume
     # command would re-run the unfinished nodes of a failed or cancelled turn
     # outside admission and the daily limits.
     if not pending[0]:
         observability.record_rejection("no_pending_action")
+        _record_refusal(info, "no_pending_action", "resume")
         raise HTTPException(status_code=409, detail="no_pending_action")
     observability.record_hitl("approved" if req.approved else "cancelled")
 
@@ -1692,6 +1794,7 @@ async def resume_agent(request: Request, req: ResumeRequest):
             _stream_graph(build_resume_command(req), config, req.mcp_session_id),
             usage.user_ref(req.principal),
             admit=False,
+            request=info,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},

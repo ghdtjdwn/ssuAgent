@@ -21,11 +21,13 @@ import logging
 import time
 from collections.abc import Callable
 
+from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
+from ssu_agent import privacy
 from ssu_agent.agents.auth_guard import (
     ToolResultDisposition,
     classify_tool_result,
@@ -38,6 +40,7 @@ from ssu_agent.llm_factory import (
     chain_provider_failure,
     log_fallback_served,
     log_provider_failure,
+    now_message,
     system_message,
 )
 from ssu_agent.supervisor.state import SsuAgentState, request_mcp_session_id
@@ -60,6 +63,17 @@ _AGENT_NAMES_BY_TAG = {
     "LMS 에이전트": "lms_agent",
 }
 TerminalToolResultFormatter = Callable[[str, str], str | None]
+# Custom stream event carrying a code-built answer whose checkpointed copy is redacted.
+AGENT_TEXT_EVENT = "agent_text"
+READ_LIMIT_RESULT = json.dumps(
+    {
+        "status": "READ_LIMIT",
+        "message": "이번 질문에서 읽을 수 있는 본문 분량을 다 읽었습니다. "
+        "이 도구를 다시 부르지 말고, 지금까지 읽은 내용으로만 답하면서 "
+        "어디까지 읽었는지와 나머지는 읽지 않았다는 점을 사용자에게 알리세요.",
+    },
+    ensure_ascii=False,
+)
 
 
 def _provider_label(llm: BaseChatModel) -> str:
@@ -108,8 +122,13 @@ async def _run_tool_call_with_batch_policy(
     mcp_session_id: str | None,
     *,
     defer_standalone: bool,
+    over_read_limit: bool = False,
+    serial: asyncio.Lock | None = None,
 ) -> ToolMessage:
-    """Reject a standalone-only call when the model batches it with dependencies."""
+    """Reject a standalone-only call batched with dependencies, or a read past the limit."""
+    if over_read_limit:
+        logger.info("tool %s refused: per-turn read limit reached", tc.get("name", ""))
+        return ToolMessage(content=READ_LIMIT_RESULT, tool_call_id=str(tc.get("id", "")))
     if defer_standalone:
         name = str(tc.get("name", ""))
         logger.warning("tool %s deferred because it must run in a standalone turn", name)
@@ -122,6 +141,9 @@ async def _run_tool_call_with_batch_policy(
             ),
             tool_call_id=str(tc.get("id", "")),
         )
+    if serial is not None:
+        async with serial:
+            return await _run_tool_call(tc, tools, config, mcp_session_id)
     return await _run_tool_call(tc, tools, config, mcp_session_id)
 
 
@@ -274,6 +296,9 @@ async def run_react_loop(
     terminal_tool_result_formatter: TerminalToolResultFormatter | None = None,
     standalone_tool_names: set[str] | None = None,
     private_tool_call_budget: int | None = None,
+    read_tool_names: frozenset[str] = frozenset(),
+    read_call_limit: int | None = None,
+    max_tool_turns: int = _MAX_TOOL_TURNS,
 ) -> dict:
     """Run the bind_tools ReAct loop with per-provider fallback.
 
@@ -292,6 +317,15 @@ async def run_react_loop(
     request. A turn that would exceed the remaining budget is rejected before
     any call runs, so a degraded provider cannot receive batched calls or a
     model-driven re-call. The transport layer may still apply its own retry.
+    ``read_call_limit`` bounds calls to ``read_tool_names`` (paged body reads) across
+    the request: a call past it is answered with READ_LIMIT_RESULT instead of run, so
+    a long document cannot grow the prompt without bound within one turn. Those calls
+    also run one at a time: ssuMCP converts one body at a time and answers a second
+    concurrent read with a retryable BUSY.
+
+    An answer built from grades or academic records (privacy.ACADEMIC_RECORD_TOOLS)
+    reaches the client through the model stream only; the checkpointed message
+    keeps privacy.REDACTED_ANSWER, so a later turn has to look the records up again.
     """
     messages = sanitize_messages_for_model(
         latest_turn_messages(
@@ -303,15 +337,21 @@ async def run_react_loop(
     input_messages = sanitize_tool_pairing([SystemMessage(content=system_prompt), *messages])
     private_names = session_bound_tool_names(tools)
     private_tool_calls_used = 0
+    called_tools: set[str] = set()
+    now = now_message()
 
     last_exc: Exception | None = None
     for position, _llm in enumerate(llm_seq):
         provider = _provider_label(_llm)
+        # Per attempt: a fallback model starts from the input again, without the pages.
+        reads_used = 0
+        read_lock = asyncio.Lock()
         try:
             llm_with_tools = _llm.bind_tools(tools)
-            history = [system_message(_llm, system_prompt), *input_messages[1:]]
+            history = [system_message(_llm, system_prompt), now, *input_messages[1:]]
+            new_from = len(history)  # model output starts here
 
-            for turn in range(_MAX_TOOL_TURNS):
+            for turn in range(max_tool_turns):
                 turn_started = time.perf_counter()
                 response = await llm_with_tools.ainvoke(history, config=config)
                 if turn == 0:
@@ -375,6 +415,14 @@ async def run_react_loop(
                     len(response.tool_calls),
                     [tc.get("name") for tc in response.tool_calls],
                 )
+                called_tools.update(str(tc.get("name", "")) for tc in response.tool_calls)
+                over_limit: list[bool] = []
+                for tc in response.tool_calls:
+                    is_read = tc.get("name") in read_tool_names
+                    over_limit.append(
+                        is_read and read_call_limit is not None and reads_used >= read_call_limit
+                    )
+                    reads_used += is_read and not over_limit[-1]
                 tool_messages = await asyncio.gather(
                     *(
                         _run_tool_call_with_batch_policy(
@@ -386,8 +434,10 @@ async def run_react_loop(
                                 standalone_batch
                                 and tc.get("name") in (standalone_tool_names or set())
                             ),
+                            over_read_limit=over,
+                            serial=read_lock if tc.get("name") in read_tool_names else None,
                         )
-                        for tc in response.tool_calls
+                        for tc, over in zip(response.tool_calls, over_limit, strict=True)
                     )
                 )
                 dispositions = [
@@ -440,10 +490,18 @@ async def run_react_loop(
                                 provider,
                                 turn,
                             )
+                            content = f"[{tag}] {terminal_text}"
+                            if privacy.looked_up_academic_records(called_tools):
+                                # Built from LMS results: send it to the client as an
+                                # event and checkpoint the stand-in instead.
+                                await adispatch_custom_event(
+                                    AGENT_TEXT_EVENT, {"text": content}, config=config
+                                )
+                                content = f"[{tag}] {privacy.REDACTED_ANSWER}"
                             return {
                                 "messages": [
                                     AIMessage(
-                                        content=f"[{tag}] {terminal_text}",
+                                        content=content,
                                         id=None,
                                         name=_AGENT_NAMES_BY_TAG.get(tag),
                                     )
@@ -458,11 +516,11 @@ async def run_react_loop(
                     )
                 )
 
-            apply_empty_response_fallback(history[len(input_messages) :])
+            apply_empty_response_fallback(history[new_from:])
             last_ai = next(
                 (
                     m
-                    for m in reversed(history[len(input_messages) :])
+                    for m in reversed(history[new_from:])
                     if isinstance(m, AIMessage) and not _content_is_blank(m.content)
                 ),
                 None,
@@ -472,6 +530,13 @@ async def run_react_loop(
                 last_ai is not None
                 and content_to_text(last_ai.content).strip() == EMPTY_RESPONSE_FALLBACK.strip()
             )
+            if (
+                text.strip()
+                and not fallback_applied
+                and privacy.looked_up_academic_records(called_tools)
+            ):
+                # Keeps the streamed message id, so the client is not sent the stand-in.
+                text = privacy.REDACTED_ANSWER
             tagged = AIMessage(
                 content=f"[{tag}] {text}" if text.strip() else f"[{tag}] 처리 완료",
                 # id reuse is a dedup optimization valid only when the tagged

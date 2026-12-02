@@ -269,7 +269,8 @@ _ALLOWED = {
     "level": set(observability.ALERT_LEVELS),
     "result": set(observability.ALERT_RESULTS),
     "operation": set(observability.STORE_OPERATIONS),
-    "reason": set(observability.REJECTION_REASONS),
+    "reason": set(observability.REJECTION_REASONS) | set(observability.DROP_REASONS),
+    "record": set(observability.RECORD_KINDS),
     "le": None,  # histogram bucket bounds
     "tool": None,  # checked against the pattern and cap below
 }

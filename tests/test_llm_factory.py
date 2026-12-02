@@ -228,6 +228,35 @@ def test_claude_requests_use_prompt_caching(monkeypatch: pytest.MonkeyPatch):
     ]
 
 
+def test_current_time_follows_the_cached_prompt_in_the_claude_request(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import re
+    from datetime import datetime
+
+    from langchain_core.messages import HumanMessage
+
+    _clear_keys(monkeypatch)
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "test-anthropic-key")
+    fixed = datetime(2026, 12, 2, 23, 41, tzinfo=llm_factory.usage.KST)
+    monkeypatch.setattr(llm_factory, "datetime", type("Clock", (), {"now": lambda tz: fixed}))
+    (claude,) = llm_factory.get_llm_sequence()
+
+    payload = claude._get_request_payload(
+        [
+            llm_factory.system_message(claude, "prompt"),
+            llm_factory.now_message(),
+            HumanMessage(content="이번 주 마감 알려줘"),
+        ]
+    )
+
+    first, second = payload["system"]
+    # The cached prefix (tools + prompt) ends at the first block; the time is after it.
+    assert first == {"type": "text", "text": "prompt", "cache_control": {"type": "ephemeral"}}
+    assert "cache_control" not in second
+    assert re.match(r"현재 시각: 2026-12-02 \(수요일\) 23:41 KST\.", second["text"])
+
+
 def test_other_providers_get_a_plain_system_prompt(monkeypatch: pytest.MonkeyPatch):
     _clear_keys(monkeypatch)
     monkeypatch.setattr(config, "GROQ_API_KEY", "test-groq-key")

@@ -36,11 +36,12 @@ instead.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 
-from ssu_agent import config, observability
+from ssu_agent import config, observability, usage
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,23 @@ def system_message(llm: BaseChatModel, prompt: str) -> SystemMessage:
         return SystemMessage(content=prompt)
     return SystemMessage(
         content=[{"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}]
+    )
+
+
+_WEEKDAYS = "월화수목금토일"
+
+
+def now_message() -> SystemMessage:
+    """The current date and time in KST, sent right after the cached system prompt.
+
+    It changes every minute, so it must not sit inside the cached prefix: placed
+    after the prompt's cache breakpoint it leaves the tools + prompt cache intact
+    and adds only its own few uncached tokens to each call.
+    """
+    now = datetime.now(usage.KST)
+    return SystemMessage(
+        content=f"현재 시각: {now:%Y-%m-%d} ({_WEEKDAYS[now.weekday()]}요일) {now:%H:%M} KST. "
+        "오늘·내일·이번 주·마감까지 남은 날은 이 시각을 기준으로 계산하세요."
     )
 
 

@@ -11,6 +11,17 @@ Operators run ``python -m ssu_agent.usage`` inside the ssu-agent container:
     whois [studentId]       the ref of a suspected student id (prompted if omitted)
     top [--day YYYY-MM-DD]  today's heaviest users, refs only
     test-alert              send a test message to the alert webhook
+
+Personal data requests (ADR 0030; the student id is prompted when omitted):
+
+    person [studentId] [--days N] [--show-text]
+                            access events and stored conversations of a person;
+                            question and answer text only with --show-text
+    forget [studentId] [--apply]
+                            count (dry run) or delete everything kept about a person
+    purge-academic-checkpoints [--apply]
+                            one-time: drop checkpoints of threads that ran the
+                            academic or LMS agent before answers were redacted
 """
 
 from __future__ import annotations
@@ -662,11 +673,32 @@ async def _cli(args: argparse.Namespace) -> int:
         student_id = args.student_id or getpass.getpass("studentId (not echoed): ")
         print(display_ref(user_ref(student_id.strip())))
         return 0
+    if args.command in {"person", "forget"}:
+        args.student_id = (args.student_id or getpass.getpass("studentId (not echoed): ")).strip()
+        if not args.student_id:
+            print("a student id is required", file=sys.stderr)
+            return 1
+    from ssu_agent import records
+
     async with AsyncConnectionPool(
         conninfo=config.DATABASE_URL, min_size=1, max_size=1, open=False
     ) as pool:
         async with pool.connection() as conn:
+            if args.command == "forget":
+                counts = await records.forget(conn, args.student_id, args.apply)
+                for name, count in counts.items():
+                    print(f"{name:<22} {count}")
+                print("deleted" if args.apply else "dry run: nothing deleted (add --apply)")
+                return 0
+            if args.command == "purge-academic-checkpoints":
+                threads = await records.purge_academic_checkpoints(conn, args.apply)
+                verb = "deleted checkpoints of" if args.apply else "dry run: would delete"
+                print(f"{verb} {threads} thread(s)")
+                return 0
             async with conn.cursor() as cur:
+                if args.command == "person":
+                    await records.print_person(cur, args.student_id, args.days, args.show_text)
+                    return 0
                 if args.command == "show":
                     since = kst_today() - timedelta(days=args.days - 1)
                     await cur.execute(
@@ -697,6 +729,17 @@ def main(argv: list[str] | None = None) -> int:
     top.add_argument("--day")
     top.add_argument("--limit", type=int, default=10)
     commands.add_parser("test-alert", help="send a test message to the alert webhook")
+    person = commands.add_parser("person", help="a person's access events and conversations")
+    person.add_argument("student_id", nargs="?")
+    person.add_argument("--days", type=int, default=365)
+    person.add_argument("--show-text", action="store_true", help="print question and answer text")
+    forget = commands.add_parser("forget", help="delete everything kept about a person")
+    forget.add_argument("student_id", nargs="?")
+    forget.add_argument("--apply", action="store_true", help="delete; without it, only count")
+    purge = commands.add_parser(
+        "purge-academic-checkpoints", help="one-time: drop pre-redaction school-lookup checkpoints"
+    )
+    purge.add_argument("--apply", action="store_true", help="delete; without it, only count")
     return asyncio.run(_cli(parser.parse_args(argv)))
 
 

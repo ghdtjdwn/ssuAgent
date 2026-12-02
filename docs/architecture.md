@@ -31,6 +31,8 @@ LLM sequence는 `LLM_PROVIDERS`에 적은 provider를 그 순서로 구성한다
 
 모든 turn은 입장할 때 `agent_usage_daily`의 서비스 행과 사용자 행(HMAC 가명 `user_ref`)에 원자적으로 세고, 끝날 때 token과 추정 비용을 더한다. 한도, 호출자당 1 turn, 동시 turn 상한, turn 비용 상한, 50초 deadline이 비용을 제한하고, 단계별 Discord 알림이 운영자에게 알린다([ADR 0028](adr/0028-usage-ledger-limits-and-login-gate.md)). metrics는 공개 app과 분리된 내부 listener(`:9464`)에서만 제공하고, 로그는 한 줄에 JSON 하나로 stdout에 쓴다([ADR 0029](adr/0029-internal-metrics-and-json-logs.md)).
 
+turn과 resume마다 접속 기록을 남긴다. stdout에는 가명 줄을 쓰고, `agent_access_events`에는 학번이 있는 행을 쓴다. 입장한 turn은 `agent_conversations`에 질문과 답변을 남긴다. 둘 다 1년 보관하며, turn을 막지 않는 bounded queue로 쓴다. u-SAINT·LMS 조회 도구를 부른 turn은 본문 없이 메타데이터만 남긴다. 그 답변은 checkpoint에도 대체 문장으로 남는다(질문 문장은 30일 대화 맥락에 남는다)([ADR 0030](adr/0030-access-events-conversation-store-and-academic-redaction.md), [저장하는 데이터](privacy.md)).
+
 ## SSE와 HITL
 
 `/agent/stream`과 `/agent/resume`은 LangGraph `astream_events(version="v2")`를 사용자용 event로 정제한다. 모델 내부 state나 credential-bearing chunk는 버리고 `text`, `handoff`, `tool`, `interrupt`, `done`, `error`만 SSE로 보낸다. 입장 거절이나 중단은 `code`가 붙은 `error`(`USAGE_LIMIT`, `TURN_IN_PROGRESS`, `SERVICE_BUSY`, `TURN_BUDGET`)와 `done`이다.

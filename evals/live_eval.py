@@ -9,8 +9,11 @@ public ssuMCP tools. Unit tests never import it with a key; without one it exits
 Each case in live_cases.v1.json is sent through main._stream_graph — the same
 SSE filter users see — on the real graph (MemorySaver, no PostgreSQL) with no MCP
 session, so every private tool stays hidden and nothing is reserved, exported, or
-confirmed. Only the Anthropic provider is enabled; other provider keys are removed
-from the environment before the app modules are imported.
+confirmed. Cases marked "requires_session" read a signed-in user's own LMS data:
+they run only with --mcp-session-file (a file holding that user's ssuMCP session
+id, never printed) and are skipped otherwise. Only the Anthropic provider is
+enabled; other provider keys are removed from the environment before the app
+modules are imported.
 """
 
 from __future__ import annotations
@@ -187,7 +190,16 @@ async def _run(args: argparse.Namespace) -> int:
                         self.usage[stop] = self.usage.get(stop, 0) + 1
 
     cases_doc = json.loads(CASES_PATH.read_text(encoding="utf-8"))
-    cases = [c for c in cases_doc["cases"] if not args.only or c["id"] in args.only]
+    session = (
+        Path(args.mcp_session_file).read_text(encoding="utf-8").strip()
+        if args.mcp_session_file
+        else None
+    )
+    cases = [
+        c
+        for c in cases_doc["cases"]
+        if (not args.only or c["id"] in args.only) and (session or not c.get("requires_session"))
+    ]
     for attempt in range(3):
         try:
             tools = wrap_mcp_tools_for_retry(await create_mcp_client().list_tools())
@@ -199,6 +211,7 @@ async def _run(args: argparse.Namespace) -> int:
     main._graph = await build_supervisor_graph(all_tools=tools, checkpointer=MemorySaver())
 
     async def run_case(case: dict) -> dict:
+        case_session = session if case.get("requires_session") else None
         collector = UsageCollector()
         thread_id = f"live-eval-{uuid.uuid4()}"
         turns: list[dict] = []
@@ -213,7 +226,7 @@ async def _run(args: argparse.Namespace) -> int:
             answer, ran, route, errors = "", [], None, []
             collector.tool_errors = []
             started = time.perf_counter()
-            async for frame in main._stream_graph(state, config, None):
+            async for frame in main._stream_graph(state, config, case_session):
                 event = json.loads(frame.removeprefix("data: ").strip())
                 if event["type"] == "text":
                     answer += event["content"]
@@ -304,6 +317,10 @@ def main_cli() -> int:
     parser.add_argument("--pause", type=float, default=3.0, help="seconds between cases")
     parser.add_argument("--only", nargs="*", help="run only these case ids")
     parser.add_argument("--out", help="write per-case results JSON here")
+    parser.add_argument(
+        "--mcp-session-file",
+        help="file with a signed-in user's ssuMCP session id; runs the requires_session cases",
+    )
     args = parser.parse_args()
     if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
         print("ANTHROPIC_API_KEY is not set; the live eval is skipped.", file=sys.stderr)

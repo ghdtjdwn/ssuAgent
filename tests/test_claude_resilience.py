@@ -176,26 +176,33 @@ class _ScriptedStreamingModel(FakeMessagesListChatModel):
         yield ChatGenerationChunk(message=AIMessageChunk(content=message.content))
 
 
-def _route(agent: str) -> AIMessage:
-    return AIMessage(
-        content="",
-        tool_calls=[
-            {"id": f"call-{agent}", "name": f"transfer_to_{agent}", "args": {"query": "q"}}
-        ],
-    )
+def _route(agent: str, *, with_meal: bool = False) -> AIMessage:
+    calls = [{"id": f"call-{agent}", "name": f"transfer_to_{agent}", "args": {"query": "q"}}]
+    if with_meal:
+        # A routing call batched with a public tool does not end the supervisor loop
+        # (routing tools are return_direct only on their own), so the model runs again.
+        calls.append({"id": "call-meal", "name": "get_today_meal", "args": {}})
+    return AIMessage(content="", tool_calls=calls)
+
+
+@tool
+def get_today_meal() -> str:
+    """오늘 학식"""
+    return "오늘 학식: 비빔밥"
 
 
 async def test_fallback_direct_answer_after_a_failed_routing_attempt_reaches_the_client(
     monkeypatch,
 ):
     primary = _ScriptedStreamingModel(
-        script=[_route("academic_agent"), _OverloadedError("overloaded")], responses=[]
+        script=[_route("academic_agent", with_meal=True), _OverloadedError("overloaded")],
+        responses=[],
     )
     fallback = _ScriptedStreamingModel(
         script=[AIMessage(content="안녕하세요! 무엇을 도와드릴까요?")], responses=[]
     )
     _use_sequence(monkeypatch, [primary, fallback])
-    graph = await build_supervisor_graph(all_tools=[], checkpointer=MemorySaver())
+    graph = await build_supervisor_graph(all_tools=[get_today_meal], checkpointer=MemorySaver())
 
     events = await _stream(graph, "안녕", "route-then-fail", monkeypatch)
 
@@ -206,14 +213,12 @@ async def test_fallback_direct_answer_after_a_failed_routing_attempt_reaches_the
 
 async def test_fallback_that_routes_elsewhere_announces_its_own_agent(monkeypatch):
     primary = _ScriptedStreamingModel(
-        script=[_route("academic_agent"), _OverloadedError("overloaded")], responses=[]
-    )
-    fallback = _ScriptedStreamingModel(
-        script=[_route("lms_agent"), AIMessage(content="LMS 에이전트에게 전달했습니다.")],
+        script=[_route("academic_agent", with_meal=True), _OverloadedError("overloaded")],
         responses=[],
     )
+    fallback = _ScriptedStreamingModel(script=[_route("lms_agent")], responses=[])
     _use_sequence(monkeypatch, [primary, fallback])
-    graph = await build_supervisor_graph(all_tools=[], checkpointer=MemorySaver())
+    graph = await build_supervisor_graph(all_tools=[get_today_meal], checkpointer=MemorySaver())
 
     events = await _stream(graph, "이것 좀 처리해줘", "route-elsewhere", monkeypatch)
 

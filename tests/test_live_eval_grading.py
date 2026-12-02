@@ -24,6 +24,7 @@ _KNOWN_KEYS = {
     "route",
     "must_contain_any",
     "must_not_contain",
+    "requires_session",
 }
 
 

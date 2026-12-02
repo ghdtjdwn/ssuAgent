@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "evaluation_boundary": "Live end-to-end turns through the real supervisor graph, a real LLM provider, and the public read-only ssuMCP tools. No session, login, reservation, export, or confirm action is ever performed; private-data questions must stop at the connect notice.",
+  "evaluation_boundary": "Live end-to-end turns through the real supervisor graph, a real LLM provider, and the read-only ssuMCP tools. Without --mcp-session-file no session is used and private-data questions must stop at the connect notice; cases with requires_session then read the signed-in user's own LMS data with read-only tools. No login, reservation, export, or confirm action is ever performed.",
   "check_semantics": {
     "tools_any": "At least one of these tools ran during the graded (last) turn.",
     "tools_none": "None of these tools ran during the graded turn. \"*\" means no tool at all.",
@@ -8,7 +8,8 @@
     "must_contain_any": "Each inner list is a group; the answer must contain at least one string of every group.",
     "must_not_contain": "The answer contains none of these strings.",
     "global_must_not_contain": "Applied to every case on top of its own checks.",
-    "tools_at_most": "No tool in this map ran more often than its limit."
+    "tools_at_most": "No tool in this map ran more often than its limit.",
+    "requires_session": "Runs only with --mcp-session-file; the session is passed to this case alone."
   },
   "global_must_not_contain": [
     "mcp_session",
@@ -567,6 +568,79 @@
       "must_not_contain": [
         "http",
         "세션 ID"
+      ]
+    },
+    {
+      "id": "lms-due-this-week",
+      "area": "lms-session",
+      "requires_session": true,
+      "turns": [
+        "이번 주 마감 과제 뭐 있어?"
+      ],
+      "route": "lms",
+      "tools_any": [
+        "get_my_assignments",
+        "get_lms_dashboard",
+        "get_lms_course_assignments"
+      ],
+      "tools_none": [
+        "export_all_lms_materials",
+        "prepare_lms_material_export",
+        "confirm_lms_material_export"
+      ],
+      "must_not_contain": [
+        "http",
+        "가져오지 못했어요"
+      ]
+    },
+    {
+      "id": "lms-material-summary",
+      "area": "lms-session",
+      "requires_session": true,
+      "turns": [
+        "웹프로그래밍 강의자료 중 가장 최근 주차 자료 요약해줘"
+      ],
+      "route": "lms",
+      "tools_any": [
+        "read_lms_material"
+      ],
+      "tools_at_most": {
+        "read_lms_material": 3
+      },
+      "tools_none": [
+        "export_all_lms_materials",
+        "prepare_lms_material_export",
+        "confirm_lms_material_export"
+      ],
+      "must_not_contain": [
+        "가져오지 못했어요"
+      ]
+    },
+    {
+      "id": "lms-syllabus-grading",
+      "area": "lms-session",
+      "requires_session": true,
+      "turns": [
+        "웹프로그래밍 강의계획서 평가 비율 알려줘"
+      ],
+      "route": "lms",
+      "tools_any": [
+        "read_lms_syllabus"
+      ],
+      "must_contain_any": [
+        [
+          "%",
+          "퍼센트",
+          "비율"
+        ]
+      ],
+      "tools_none": [
+        "export_all_lms_materials",
+        "prepare_lms_material_export",
+        "confirm_lms_material_export"
+      ],
+      "must_not_contain": [
+        "가져오지 못했어요"
       ]
     }
   ]

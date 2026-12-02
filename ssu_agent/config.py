@@ -82,6 +82,9 @@ AGENT_RETENTION_CLEANUP_INTERVAL_SECONDS: int = int(
 AGENT_RETENTION_CLEANUP_BATCH_SIZE: int = int(
     os.getenv("AGENT_RETENTION_CLEANUP_BATCH_SIZE", "100")
 )
+# Chat access events and the conversation store (ADR 0030), in this database only.
+ACCESS_EVENT_RETENTION_DAYS: int = int(os.getenv("ACCESS_EVENT_RETENTION_DAYS", "365"))
+CHAT_LOG_RETENTION_DAYS: int = int(os.getenv("CHAT_LOG_RETENTION_DAYS", "365"))
 AGENT_STORAGE_TIMEOUT_SECONDS: float = float(os.getenv("AGENT_STORAGE_TIMEOUT_SECONDS", "2"))
 
 # Startup compatibility scrub for checkpoints written before request-scoped MCP

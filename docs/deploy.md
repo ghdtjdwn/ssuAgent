@@ -66,6 +66,15 @@ registry나 GitHub 자격증명을 두지 않고 공개 package와 공개 저장
   publish하지 않으며, 같은 Docker network의 수집기만 `http://ssu-agent:9464/metrics`로 읽는다. 공개 app
   port와 Caddy 경로에는 `/metrics`가 없다. 로그는 stdout에 한 줄씩 JSON으로 쓴다
   ([ADR 0029](adr/0029-internal-metrics-and-json-logs.md)).
+- 접속 기록 줄(`{"kind":"access",…}`)도 stdout에 쓴다. 학번 없이 가명 ref만 담으므로 수집기가 그대로 보내도
+  된다. 학번이 있는 접속 기록과 대화 기록은 같은 PostgreSQL의 `agent_access_events`, `agent_conversations`에만
+  있다. 두 표는 startup에서 만들어지며 수동 migration은 없다
+  ([ADR 0030](adr/0030-access-events-conversation-store-and-academic-redaction.md)).
+- 학사·LMS 답변 redaction 이전의 checkpoint는 새 image가 처음 뜬 뒤 컨테이너 안에서 한 번 정리한다.
+  `python -m ssu_agent.usage purge-academic-checkpoints`로 대상 thread 수를 확인한 뒤 `--apply`로 실행한다.
+  - 그 thread의 이전 대화 맥락만 사라지고 소유권은 유지된다.
+  - 그 thread에 승인 대기 중인 도서관 작업이 있으면 대기 상태도 지워져, 승인할 때 409가 된다. 사용이 적은
+    시간에 실행한다.
 - production은 `AGENT_API_KEY_REQUIRED=true`와 실제 frontend origin allow-list를 사용한다. 공개 주소에서
   key 없는 `/agent/stream`은 401, allow-list 밖 origin의 preflight는 400이다.
 - liveness는 shallow `/health`, readiness는 PostgreSQL pool과 checkpointer table을 bounded query로 확인하는
@@ -91,6 +100,8 @@ CI log, issue나 문서에 붙여 넣지 않는다.
    반환하는지 확인
 7. container log의 `legacy checkpoint capability scrubbed N row(s)`를 확인하고 재기동 후 같은 log가
    다시 나오지 않는지(idempotent 0건) 확인
+8. 채팅 한 번 뒤 container log에 `{"kind":"access","v":1,`로 시작하는 줄이 생기고, 그 줄에 학번이 없으며,
+   `agent_access_events`에 같은 시각의 행이 생겼는지 확인
 
 Secret을 회전할 때는 env file 값을 바꾼 뒤 해당 service를 다시 만든다. env file 값은 실행 중인 process에
 반영되지 않는다.

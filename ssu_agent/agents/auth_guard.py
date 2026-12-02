@@ -55,8 +55,9 @@ _INTERNAL_AUTH_GUIDANCE_RE = re.compile(
     r"|start_auth"
     r"|(?:https?://[^\s`\"'<>()]+)?/api/(?:mcp/)?auth/"
     r"(?:saint|lms|library)/start(?:\?[^\s`\"'<>()]*)?"
-    r"|(?:로그인\s*)?버튼.{0,16}(?:누르|클릭)"
-    r"|(?:누르|클릭).{0,16}(?:로그인\s*)?버튼",
+    # Only a sign-in button: course material and answers mention ordinary buttons.
+    r"|(?:로그인|연결|인증)\s*버튼.{0,16}(?:누르|클릭)"
+    r"|(?:누르|클릭).{0,16}(?:로그인|연결|인증)\s*버튼",
     re.IGNORECASE,
 )
 _AUTH_START_URL_RE = re.compile(

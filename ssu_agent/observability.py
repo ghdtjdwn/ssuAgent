@@ -16,7 +16,7 @@ import contextvars
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
@@ -51,6 +51,8 @@ ALERT_LEVELS = ("1", "2", "storage")
 ALERT_RESULTS = ("sent", "failed")
 STORE_OPERATIONS = ("admission", "record", "owner_check")
 REJECTION_REASONS = ("login_required", "no_pending_action")
+RECORD_KINDS = ("access_line", "access", "conversation")
+DROP_REASONS = ("queue_full", "write_failed", "stopped")
 MODEL_OTHER = "other"
 TOOL_OTHER = "other"
 _MAX_TOOL_LABELS = 64  # the MCP catalog has about 50 tools
@@ -94,6 +96,11 @@ STORE_FAILURES = Counter(
     "ssuagent_usage_store_failures", "Usage storage steps that failed.", ["operation"]
 )
 REJECTIONS = Counter("ssuagent_request_rejections", "Requests refused before a turn.", ["reason"])
+RECORDS_DROPPED = Counter(
+    "ssuagent_records_dropped",
+    "Access events and conversation rows not written (queue full or write failed).",
+    ["record", "reason"],
+)
 COST_TODAY = Gauge("ssuagent_chat_cost_today_usd", "Ledger: service cost today (KST).")
 TURNS_TODAY = Gauge("ssuagent_chat_turns_today", "Ledger: admitted turns today (KST).")
 ACTIVE_USERS_TODAY = Gauge(
@@ -219,6 +226,10 @@ def record_rejection(reason: str) -> None:
     REJECTIONS.labels(reason).inc()
 
 
+def record_dropped(record: str, reason: str) -> None:
+    RECORDS_DROPPED.labels(record, reason).inc()
+
+
 def set_ledger_today(cost_usd: float, turns: int, active_users: int, users_at_cap: int) -> None:
     COST_TODAY.set(cost_usd)
     TURNS_TODAY.set(turns)
@@ -245,6 +256,8 @@ class TurnTrace:
 
     route: str = "none"
     outcome: str = "disconnected"  # stays so when the client leaves mid-turn
+    tools: list[str] = field(default_factory=list)  # tools called, routing excluded
+    answer: list[str] = field(default_factory=list)  # text frames sent to the client
 
 
 turn_trace: contextvars.ContextVar[TurnTrace | None] = contextvars.ContextVar(
@@ -284,6 +297,20 @@ def formatter() -> logging.Formatter:
     if config.LOG_FORMAT == "json":
         return JsonFormatter()
     return logging.Formatter("%(levelname)s:%(name)s:%(message)s")
+
+
+_THREAD_PATH_RE = re.compile(r"(/agent/threads/)[^/?#\s\"]+")
+
+
+class ThreadIdMask(logging.Filter):
+    """Hide the thread id in uvicorn access lines (they leave the VM with the logs)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = _THREAD_PATH_RE.sub(r"\1{thread_id}", args[2])
+            record.args = (*args[:2], path, *args[3:])
+        return True
 
 
 def apply_log_format(names: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access")):
