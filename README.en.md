@@ -96,7 +96,8 @@ The chat runs on the operator's Anthropic key, so usage is recorded and capped p
 ([ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md), Korean).
 
 - With `AGENT_REQUIRE_PRINCIPAL=true`, `/agent/*` requests without a principal verified by the ssuAI
-  proxy get `401 login_required`. It is off by default.
+  proxy get `401 login_required`. It is off in the code default and on in production, so only users
+  signed in with u-SAINT can chat.
 - Every turn's tokens and estimated cost go to `agent_usage_daily` per Korean calendar day. Users
   are recorded only as an HMAC pseudonym (`user_ref`); student ids, messages, and tool arguments are
   not stored. Rows are kept 90 days.
@@ -112,7 +113,8 @@ The chat runs on the operator's Anthropic key, so usage is recorded and capped p
 ## Stored data
 
 See [ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md) and
-[stored data](docs/privacy.md) (both Korean).
+[stored data](docs/privacy.md) (both Korean). The privacy notice shown to users is at
+[ssuai.vercel.app/privacy](https://ssuai.vercel.app/privacy).
 
 - **Access events (1 year)**: one per turn and resume.
   - stdout gets a `{"kind":"access",…}` line with only the pseudonym `u:<ref>`. Only this line leaves
@@ -171,8 +173,9 @@ SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test u
 uv run pytest tests/test_eval_routing.py
 ```
 
-The live eval scores 32 questions through the real graph, Claude, and ssuMCP's public tools. It is a
-separate, billed run and does nothing without a key.
+The live eval scores 35 questions through the real graph, Claude, and ssuMCP's tools. It is a separate,
+billed run and does nothing without a key. Three LMS questions run only when a signed-in user's MCP
+session file is given (`--mcp-session-file`).
 
 ```bash
 ANTHROPIC_API_KEY=... uv run python evals/live_eval.py --model claude-haiku-5-5 --effort low
@@ -203,9 +206,11 @@ main merge → CI (Ruff, pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - `GET /health` → `{"status":"UP","version":"0.2.0","build_sha":"<commit>"}`: process liveness plus the
   running commit. `GET /ready`: bounded PostgreSQL pool and checkpointer probe (the success criterion of
   the automatic rollout). `GET /healthz/deep`: upstream MCP diagnostics.
-- Metrics are served only by a separate listener on `:9464/metrics`, read by a collector inside the
-  compose network and never exposed through the public port or the reverse proxy. They cover turns,
-  models, tokens, cost, tools, HITL, alerts, and today's ledger values.
+- Metrics are served only by a separate listener on `:9464/metrics`, never through the public port or
+  the reverse proxy. They cover turn counts and latency, model calls, tokens and estimated cost, tool
+  outcomes, HITL, alerts, dropped records, and today's ledger values.
+- A collector inside the compose network (Grafana Alloy) ships the metrics and stdout logs to Grafana
+  Cloud. Log lines carry no student id, message, or tool argument; users appear only as `u:<ref>`.
 - Logs are one JSON object per line (`ts`, `level`, `logger`, `msg`, `turn_id`); `LOG_FORMAT=text`
   switches back to text. Access-event lines start with `{"kind":"access","v":1,` instead.
 - The [deployment guide](docs/deploy.md) (Korean) lists what to check when a deploy did not land.

@@ -92,7 +92,8 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 ([ADR 0028](docs/adr/0028-usage-ledger-limits-and-login-gate.md)).
 
 - `AGENT_REQUIRE_PRINCIPAL=true`면 ssuAI 프록시가 검증한 principal이 없는 `/agent/*` 요청을
-  `401 login_required`로 거절한다. 기본값은 꺼져 있다.
+  `401 login_required`로 거절한다. 코드 기본값은 꺼져 있고, 운영에서는 켜져 있어 u-SAINT로 로그인한
+  사용자만 채팅한다.
 - 모든 turn의 token과 추정 비용을 한국 날짜별로 `agent_usage_daily`에 쌓는다. 사용자는 HMAC 가명
   `user_ref`로만 기록하며 학번·메시지·도구 인자는 저장하지 않는다. 보존 기간은 90일이다.
 - 새 turn은 입장할 때 원자적으로 세고 한도를 판정한다.
@@ -107,7 +108,8 @@ POST /agent/resume   {"thread_id": "…", "approved": true, "action_id": 314}
 ## 저장하는 데이터
 
 [ADR 0030](docs/adr/0030-access-events-conversation-store-and-academic-redaction.md)과
-[저장하는 데이터 문서](docs/privacy.md)가 기준이다.
+[저장하는 데이터 문서](docs/privacy.md)가 기준이다. 이용자에게 공개한 처리방침은
+[ssuai.vercel.app/privacy](https://ssuai.vercel.app/privacy)에 있다.
 
 - **접속 기록(1년)**: turn과 resume마다 한 건씩 남긴다.
   - stdout에는 가명 `u:<ref>`만 담은 `{"kind":"access",…}` 줄을 쓴다. 이 줄만 수집기를 거쳐 VM 밖으로
@@ -164,8 +166,9 @@ SSUAGENT_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/ssuagent_test u
 uv run pytest tests/test_eval_routing.py
 ```
 
-실제 graph와 Claude, ssuMCP 공개 도구로 질문 32개를 채점하는 live eval은 과금되는 별도 실행이다.
-키가 없으면 실행하지 않는다.
+실제 graph와 Claude, ssuMCP 도구로 질문 35개를 채점하는 live eval은 과금되는 별도 실행이다. 키가 없으면
+실행하지 않는다. 그중 LMS 질문 3개는 로그인한 사용자의 MCP session 파일(`--mcp-session-file`)을 줄 때만
+돈다.
 
 ```bash
 ANTHROPIC_API_KEY=... uv run python evals/live_eval.py --model claude-haiku-5-5 --effort low
@@ -195,8 +198,10 @@ main merge → CI (Ruff·pytest) → ARM64 image → ghcr.io/ghdtjdwn/ssuagent:s
 - `GET /health` → `{"status":"UP","version":"0.2.0","build_sha":"<commit>"}`: process liveness와 실행 중인
   commit. `GET /ready`: PostgreSQL pool과 checkpointer를 bounded query로 확인(자동 반영의 성공 기준).
   `GET /healthz/deep`: upstream MCP 진단.
-- metrics는 별도 listener `:9464/metrics`에서만 제공한다. compose network 안의 수집기만 읽으며, 공개
-  port와 reverse proxy로는 노출되지 않는다. 턴·모델·token·비용·도구·HITL·알림과 오늘의 원장 값을 담는다.
+- metrics는 별도 listener `:9464/metrics`에서만 제공한다. 공개 port와 reverse proxy로는 노출되지 않는다.
+  턴 수와 지연, 모델 호출·token·추정 비용, 도구 호출 결과, HITL, 알림, 기록 누락, 오늘의 원장 값을 담는다.
+- compose network 안의 수집기(Grafana Alloy)가 metrics와 stdout 로그를 Grafana Cloud로 보낸다. 로그 줄에는
+  학번·메시지·도구 인자가 없고, 사용자는 가명 `u:<ref>`로만 나타난다.
 - 로그는 한 줄에 JSON 하나(`ts`, `level`, `logger`, `msg`, `turn_id`)다. `LOG_FORMAT=text`로 바꿀 수 있다.
   접속 기록 줄은 이와 별도로 `{"kind":"access","v":1,`로 시작한다.
 - 배포가 반영되지 않았을 때의 확인 순서는 [배포 문서](docs/deploy.md)에 있다.
