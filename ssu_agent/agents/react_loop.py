@@ -124,7 +124,7 @@ def drop_routing_messages(messages: list) -> list:
 
     When the supervisor routes to a sub-agent it leaves an AIMessage with a
     transfer_to_<agent> tool call + a ToolMessage("ROUTE_TO:<agent>") in the
-    shared state. Groq llama-3.3-70b sees the trailing ToolMessage and produces a
+    shared state. Groq (llama-3.3-70b at the time) saw the trailing ToolMessage and produced a
     text completion instead of calling the sub-agent's tools. Narration from the
     same routed user turn must also be stripped because it can make the sub-agent
     think the request was already answered.

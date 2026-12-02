@@ -5,10 +5,10 @@ Provider priority:
   0. Anthropic Claude (ANTHROPIC_MODEL, default claude-haiku-4-5) — optional;
      joins the sequence first only when ANTHROPIC_API_KEY is set (ADR 0015).
      Without the key the sequence starts at 1.
-  1. Groq Llama-3.3-70b
-  2. Google Gemini
-  3. OpenRouter
-
+  1. Groq (GROQ_MODEL, default openai/gpt-oss-120b)
+  2. Google Gemini (GEMINI_MODEL)
+  3. OpenRouter (OPENROUTER_MODEL, default openrouter/free — a router slug that
+     picks a currently free model; specific :free slugs get withdrawn)
 Only configured providers are instantiated; the order is configuration-driven
 and does not claim a cost or accuracy advantage.
 
@@ -59,7 +59,7 @@ def get_llm_sequence() -> list[BaseChatModel]:
 
         llms.append(
             ChatGroq(
-                model="llama-3.3-70b-versatile",
+                model=config.GROQ_MODEL,
                 api_key=config.GROQ_API_KEY,
                 max_retries=1,
             )
@@ -81,7 +81,7 @@ def get_llm_sequence() -> list[BaseChatModel]:
 
         llms.append(
             ChatOpenAI(
-                model="meta-llama/llama-3.3-70b-instruct:free",
+                model=config.OPENROUTER_MODEL,
                 base_url="https://openrouter.ai/api/v1",
                 api_key=config.OPENROUTER_API_KEY,
                 max_retries=1,

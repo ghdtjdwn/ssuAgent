@@ -88,3 +88,20 @@ def test_all_keys_yield_groq_gemini_openrouter_in_order(monkeypatch: pytest.Monk
 
     sequence = llm_factory.get_llm_sequence()
     assert [type(llm) for llm in sequence] == [ChatGroq, ChatGoogleGenerativeAI, ChatOpenAI]
+
+
+def test_groq_and_openrouter_models_come_from_config(monkeypatch: pytest.MonkeyPatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setattr(config, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(config, "GROQ_MODEL", "test/groq-model")
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "test-openrouter-key")
+    monkeypatch.setattr(config, "OPENROUTER_MODEL", "test/openrouter-model")
+
+    groq, openrouter = llm_factory.get_llm_sequence()
+    assert groq.model_name == "test/groq-model"
+    assert openrouter.model_name == "test/openrouter-model"
+
+
+def test_default_groq_and_openrouter_models():
+    assert config.GROQ_MODEL == "openai/gpt-oss-120b"
+    assert config.OPENROUTER_MODEL == "openrouter/free"
