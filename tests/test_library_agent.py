@@ -272,6 +272,8 @@ def test_authenticated_prompt_never_contains_raw_session_instructions():
         ("5층 자리 몇 개 남았어?", 5),
         ("5층 빈자리 몇 개 있어?", 5),
         ("5층 빈 좌석이 몇 석 있어요?", 5),
+        ("도서관 지하 1층 빈 자리 있어?", -1),
+        ("B1 좌석 현황 알려줘", -1),
     ],
 )
 def test_public_seat_status_floor_recognizes_supported_live_queries(message: str, floor: int):

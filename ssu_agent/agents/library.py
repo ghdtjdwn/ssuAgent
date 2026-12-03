@@ -136,7 +136,7 @@ _PUBLIC_SEAT_STATUS_QUERY_RE = re.compile(
     ^\s*
     (?:현재\s*)?
     (?:(?:숭실(?:대학교|대)?\s*)?(?:중앙\s*)?도서관(?:의)?\s*)?
-    (?P<floor>\d+)\s*층(?:에|은|는|의)?\s*
+    (?P<floor>지하\s*1\s*층|B1\s*(?:층|F)?|\d+\s*층)(?:에|은|는|의)?\s*
     (?:
         (?:
             빈\s*(?:자리|좌석)
@@ -193,7 +193,10 @@ def _public_seat_status_floor(text: str) -> int | None:
     match = _PUBLIC_SEAT_STATUS_QUERY_RE.fullmatch(text)
     if match is None:
         return None
-    floor = int(match.group("floor"))
+    token = match.group("floor").upper()
+    if token.startswith(("지하", "B1")):
+        return -1  # the basement (B1) study zone
+    floor = int(re.sub(r"\D", "", token))
     return floor if floor in {2, 5, 6} else None
 
 
@@ -215,14 +218,14 @@ def _format_public_seat_status(raw_result: object, requested_floor: int) -> str:
     if isinstance(parsed.get("data"), dict):
         parsed = parsed["data"]
 
-    floor = _optional_nonnegative_count(parsed, "floor")
+    floor = parsed.get("floor")
     available = _optional_nonnegative_count(parsed, "availableSeats")
-    if floor != requested_floor or available is None:
+    if isinstance(floor, bool) or floor != requested_floor or available is None:
         raise ValueError("seat status response is missing the requested floor")
 
     floor_label = parsed.get("floorLabel")
     if not isinstance(floor_label, str) or not floor_label.strip():
-        floor_label = f"{requested_floor}층"
+        floor_label = "지하 1층" if requested_floor == -1 else f"{requested_floor}층"
 
     if available > 0:
         lines = [f"{floor_label}에는 현재 이용 가능한 좌석이 {available}석 있어요."]
@@ -739,7 +742,8 @@ def build_library_agent(
                     type(tool_exc).__name__,
                 )
                 message = (
-                    f"{public_seat_floor}층 좌석 현황을 지금 불러오지 못했어요. "
+                    f"{'지하 1' if public_seat_floor == -1 else public_seat_floor}층 "
+                    "좌석 현황을 지금 불러오지 못했어요. "
                     "잠시 후 다시 시도해 주세요."
                 )
             return {
