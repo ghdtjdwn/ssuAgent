@@ -487,3 +487,15 @@ async def test_connected_provider_replaces_hallucinated_auth_url_only():
     result = await graph.ainvoke(state)
 
     assert result["messages"][-1].content == f"[학사 에이전트] {_ACADEMIC_LOGIN_MESSAGE}"
+
+
+def test_public_question_with_session_does_not_tell_user_to_connect() -> None:
+    """A connected user asking a public-policy question must not be told to connect u-SAINT."""
+    prompt = _build_academic_prompt(authenticated=False, has_session=True)
+
+    assert "[공개 기준 질문]" in prompt
+    assert "[u-SAINT 연결 없음]" not in prompt
+    assert "화면 상단" not in prompt.split("[공개 기준 질문]")[1]
+
+    anonymous = _build_academic_prompt(authenticated=False, has_session=False)
+    assert "[u-SAINT 연결 없음]" in anonymous
