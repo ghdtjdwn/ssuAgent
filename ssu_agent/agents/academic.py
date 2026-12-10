@@ -165,7 +165,7 @@ def _requires_private_academic_context(messages: list) -> bool:
     return len(human_texts) >= 2 and _requires_private_academic_data(human_texts[-2])
 
 
-def _build_academic_prompt(authenticated: bool) -> str:
+def _build_academic_prompt(authenticated: bool, has_session: bool = False) -> str:
     prompt = _SYSTEM_PROMPT_BASE
     if authenticated:
         prompt += (
@@ -176,6 +176,18 @@ def _build_academic_prompt(authenticated: bool) -> str:
             "get_my_scholarships, evaluate_graduation_with_policy 등)를 지금 즉시 호출하고, "
             "그 결과의 실제 값으로 답하세요. 내부 인증 값이나 로그인 링크를 사용자에게 "
             "보여주거나 직접 알려 달라고 요청하지 마세요."
+        )
+    elif has_session:
+        # A session exists but this turn is a public-policy question, so the provider link was
+        # not checked and private tools stay hidden. Telling this user to "connect u-SAINT"
+        # is wrong when it is already connected (seen in production).
+        prompt += (
+            "\n\n[공개 기준 질문] 이번 요청에서는 학생 개인 기록을 조회하는 도구를 쓰지 않습니다. "
+            "학칙·졸업·장학 기준이나 학사일정은 공개 도구로 조회해 끝까지 답하세요. 답이 본인의 "
+            "성적·이수 현황 같은 개인 기록에 달려 있을 때만, '내 성적 기준으로 확인해줘'처럼 "
+            "다시 물으면 개인 기록으로 확인해 드릴 수 있다고 덧붙이세요. u-SAINT가 연결되지 "
+            "않았다거나 연결하라고 안내하지 마세요. 학번·비밀번호 같은 로그인 정보는 채팅으로 "
+            "요청하지 마세요."
         )
     else:
         # No auth session: tools_for_model already hides the private tools. Public
@@ -235,7 +247,7 @@ def build_academic_agent(
                 }
             confirmed_session_id = mcp_session_id
 
-        prompt = _build_academic_prompt(bool(confirmed_session_id))
+        prompt = _build_academic_prompt(bool(confirmed_session_id), bool(mcp_session_id))
         return await run_react_loop(
             llm_seq,
             tools_for_model(academic_tools, confirmed_session_id),
