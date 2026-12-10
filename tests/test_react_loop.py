@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+import httpx
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -663,3 +664,77 @@ async def test_body_reads_in_one_batch_run_one_at_a_time():
     )
 
     assert running["max"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_http_429_gives_retry_later_message_without_model_turn():
+    request = httpx.Request("POST", "http://ssumcp/mcp")
+
+    @tool
+    def limited_lookup() -> str:
+        """MCP server answers 429 RATE_LIMITED with Retry-After."""
+        raise httpx.HTTPStatusError(
+            "429", request=request, response=httpx.Response(429, request=request)
+        )
+
+    llm = _CapturingSeqLLM(
+        responses=[
+            AIMessage(content="", tool_calls=[{"name": "limited_lookup", "args": {}, "id": "r1"}]),
+            AIMessage(content="never"),
+        ]
+    )
+
+    result = await run_react_loop([llm], [limited_lookup], "시스템", "테스트", _state(), {})
+
+    assert len(llm.seen_inputs) == 1
+    assert result["messages"][-1].content == f"[테스트] {UPSTREAM_TOOL_UNAVAILABLE_MESSAGE}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["BUSY", "RATE_LIMITED"])
+async def test_retryable_tool_status_gives_retry_later_message(status):
+    @tool
+    def busy_lookup() -> str:
+        """Tool result with a retryable status."""
+        return '{"status":"%s","retryable":true,"userMessage":"잠시 후"}' % status
+
+    llm = _CapturingSeqLLM(
+        responses=[
+            AIMessage(content="", tool_calls=[{"name": "busy_lookup", "args": {}, "id": "b1"}]),
+            AIMessage(content="never"),
+        ]
+    )
+
+    result = await run_react_loop([llm], [busy_lookup], "시스템", "테스트", _state(), {})
+
+    assert len(llm.seen_inputs) == 1
+    assert result["messages"][-1].content == f"[테스트] {UPSTREAM_TOOL_UNAVAILABLE_MESSAGE}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["AUTH_REQUIRED", "NO_SESSION"])
+async def test_auth_status_gives_login_message(status):
+    @tool
+    def private_lookup() -> str:
+        """Tool result denying the session."""
+        return '{"status":"%s"}' % status
+
+    llm = _CapturingSeqLLM(
+        responses=[
+            AIMessage(content="", tool_calls=[{"name": "private_lookup", "args": {}, "id": "a1"}]),
+            AIMessage(content="never"),
+        ]
+    )
+
+    result = await run_react_loop(
+        [llm],
+        [private_lookup],
+        "시스템",
+        "테스트",
+        _state(),
+        {},
+        auth_required_message="로그인해 주세요.",
+    )
+
+    assert len(llm.seen_inputs) == 1
+    assert result["messages"][-1].content == "[테스트] 로그인해 주세요."

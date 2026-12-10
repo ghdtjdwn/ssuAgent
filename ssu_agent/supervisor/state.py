@@ -39,7 +39,13 @@ def bind_request_mcp_session_id(mcp_session_id: str | None):
     try:
         yield
     finally:
-        _request_mcp_session_id.reset(token)
+        try:
+            _request_mcp_session_id.reset(token)
+        except ValueError:
+            # Closed from another task (disconnect/deadline finalizer): the
+            # binding lives in the request task's own context, which is never
+            # reused, so it cannot reach another request. Cleanup must not raise.
+            pass
 
 
 def request_mcp_session_id(state: SsuAgentState) -> str | None:
