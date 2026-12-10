@@ -111,7 +111,13 @@ CRITICAL RULES — MUST FOLLOW EXACTLY:
 - 인증 오류 응답을 직접 해석하거나 로그인 절차를 만들지 마세요.
 - prepare_* 호출 후 시스템이 승인 창을 자동 표시하고 confirm_action을 처리합니다.
 - confirm_action은 직접 호출하지 마세요.
-- 가장 최근 사용자 메시지의 도서관 요청만 답하고, 이미 답한 과거 요청을 다시 정리하지 마세요."""
+- 가장 최근 사용자 메시지의 도서관 요청만 답하고, 이미 답한 과거 요청을 다시 정리하지 마세요.
+- 좌석은 열람실 이름과 좌석 번호로만 안내하세요. externalSeatId·좌석ID·actionId 같은 내부
+  식별자는 답변에 쓰지 마세요. externalSeatId는 prepare_* 도구 인자로만 쓰고, 좌석 번호를
+  대신 넘기지 마세요.
+- 승인 후 confirm_action은 시스템이 실행하므로 대화 기록에 도구 호출로 남지 않습니다. 이전
+  "[도서관 에이전트] ..." 결과 메시지가 실제 실행 결과입니다. 완료로 기록된 예약·이석·반납을
+  준비 단계였다고 번복하지 마세요."""
 
 
 _LIBRARY_RESERVATION_LOGIN_MESSAGE = (
@@ -385,27 +391,6 @@ def _provider_label(llm: BaseChatModel) -> str:
     return getattr(llm, "model_name", None) or getattr(llm, "model", None) or type(llm).__name__
 
 
-_CONFIRM_NON_EXECUTED_MARKERS = (
-    # ssuMCP's confirm_action always answers status=="OK" (McpPrivateToolResponse.ok),
-    # even when nothing actually ran — these are its exact no-op notice texts
-    # (ConfirmActionMcpTool), so `data` wording is the only signal that
-    # distinguishes an executed confirm from one that found no target action.
-    "대기 중인 액션이 없습니다",
-    "확정 대기 중인 액션이 여러 개입니다",
-    "지정한 action_id에 해당하는 대기 액션이 없습니다",
-    "액션이 만료됐습니다",
-    "지원하지 않는 대기 액션",
-)
-
-_CONFIRM_ASYNC_ACCEPT_MARKERS = (
-    # Reserve confirms are ACCEPTED asynchronously (ConfirmActionMcpTool
-    # acceptedReservationResponse, ADR 0086/C1): "예약 요청을 접수했습니다.
-    # intentId=N. ... get_library_wait_status로 최종 결과를 확인하세요." The async
-    # worker can still fail (seat taken, upstream timeout), so this must never
-    # be reported as "예약 확정 완료" — relay the backend's own accept text.
-    "접수했습니다",
-    "intentId=",
-)
 _WAIT_INTENT_ID_RE = re.compile(r"\bintentId=(\d+)\b")
 _WAIT_STATUS_RE = re.compile(r"\bstatus=([A-Z_]+)\b")
 _WAIT_OUTCOME_RE = re.compile(r"\boutcome=([^,]+), message=")
@@ -416,6 +401,8 @@ _WAIT_TIME_RE = re.compile(
     r"~(?P<end>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"
 )
 _PREPARE_SEAT_DESC_RE = re.compile(r"^\s*(?P<seat_desc>.*?\d+번 좌석)")
+# ssuMCP's SeatDisplay.describe appends the Pyxis seat id; users only need room + seat label.
+_INTERNAL_SEAT_ID_RE = re.compile(r"\s*\(좌석ID \d+\)")
 _CONFIRM_ACTION_INSTRUCTION_TOKEN = "confirm_action"
 _WAIT_SUCCESS_STATUSES = {"SUCCEEDED"}
 _WAIT_TERMINAL_FAILURE_STATUSES = {
@@ -439,14 +426,12 @@ def _confirm_result_message(
     ssuMCP's confirm_action responds status=="OK" unconditionally (see
     ConfirmActionMcpTool / McpPrivateToolResponse.ok) — including its no-op
     notices ("대기 중인 액션이 없습니다.", "확정 대기 중인 액션이 여러 개입니다...").
-    So status == "OK" alone can't tell an executed confirm from a no-op one;
-    only `data`'s wording can. Three tiers:
-    - known no-op notice   -> relay it verbatim (nothing executed);
-    - async accept (reserve) -> relay verbatim, never claim 확정 완료 — the
-      intent worker may still fail; the backend text already tells the user
-      how to check the final result;
-    - anything else        -> synchronous completion (cancel/swap), safe to
-      label "예약 확정 완료".
+    So status == "OK" covers every outcome, and `data` is always the backend's
+    own complete sentence: a no-op notice, the async reserve accept (the intent
+    worker may still fail), a synchronous cancel/swap completion, or a
+    synchronous refusal ("아직 입실 전이라 ...", "자리 변경에 실패했어요 ...").
+    Relay it verbatim: any added label misstates at least one of them — the old
+    "예약 확정 완료: " prefix called a return a reservation confirmation.
     Non-OK statuses (e.g. AUTH_REQUIRED raced in between prepare and confirm)
     surface the response's own userMessage when present instead of raw JSON.
     """
@@ -473,12 +458,8 @@ def _confirm_result_message(
 
     data = parsed.get("data")
     if isinstance(data, str):
-        if any(marker in data for marker in _CONFIRM_NON_EXECUTED_MARKERS):
-            return data
-        if any(marker in data for marker in _CONFIRM_ASYNC_ACCEPT_MARKERS):
-            return data
-        return f"예약 확정 완료: {data}"
-    return f"예약 확정 완료: {text}"
+        return data
+    return f"요청 처리 결과: {text}"
 
 
 def _extract_wait_detail(text: str) -> str:
@@ -611,7 +592,9 @@ def _human_display_action(action: dict) -> dict:
     display_details = dict(details)
     message = display_details.get("message")
     if isinstance(message, str):
-        display_details["message"] = _strip_confirm_action_instruction_for_human(message)
+        display_details["message"] = _INTERNAL_SEAT_ID_RE.sub(
+            "", _strip_confirm_action_instruction_for_human(message)
+        )
     display_action["details"] = display_details
     return display_action
 

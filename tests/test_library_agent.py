@@ -263,6 +263,14 @@ def test_authenticated_prompt_never_contains_raw_session_instructions():
     assert "loginUrl" not in prompt
 
 
+def test_prompt_hides_internal_seat_ids_and_trusts_recorded_confirm_results():
+    prompt = _build_library_prompt(True)
+
+    assert "externalSeatId·좌석ID·actionId 같은 내부\n  식별자는 답변에 쓰지 마세요" in prompt
+    assert "externalSeatId는 prepare_* 도구 인자로만 쓰고" in prompt
+    assert "준비 단계였다고 번복하지 마세요" in prompt
+
+
 @pytest.mark.parametrize(
     ("message", "floor"),
     [
@@ -648,10 +656,7 @@ async def test_library_agent_interrupt_message_is_humanized_without_changing_too
     )
 
     interrupt_val = result["__interrupt__"][0].value
-    assert (
-        interrupt_val["details"]["message"]
-        == "오픈열람실(2F) 4번 좌석(좌석ID 929) 예약을 준비했습니다."
-    )
+    assert interrupt_val["details"]["message"] == "오픈열람실(2F) 4번 좌석 예약을 준비했습니다."
     assert "confirm_action" not in interrupt_val["details"]["message"]
 
     tool_contents = [m.content for m in result["messages"] if isinstance(m, ToolMessage)]
@@ -694,9 +699,7 @@ async def test_library_agent_interrupt_message_keeps_trailing_graduate_only_warn
     )
 
     human_message = result["__interrupt__"][0].value["details"]["message"]
-    assert human_message == (
-        f"오픈열람실(2F) 4번 좌석(좌석ID 930) 예약을 준비했습니다. {graduate_warning}"
-    )
+    assert human_message == (f"오픈열람실(2F) 4번 좌석 예약을 준비했습니다. {graduate_warning}")
     assert "confirm_action" not in human_message
     assert "주의: 이 좌석은 대학원 전용 열람실입니다." in human_message
 
@@ -1505,9 +1508,16 @@ async def test_check_approval_non_executed_result_not_reported_as_complete():
 
 
 def test_confirm_result_message_synchronous_completion():
-    # Cancel/swap execute synchronously — their completion texts keep the label.
+    # A return is not a 예약 확정: the backend's completion sentence is relayed as is.
     result = json.dumps({"status": "OK", "data": "예약 번호 123 좌석 반납 완료."})
-    assert _confirm_result_message(result) == "예약 확정 완료: 예약 번호 123 좌석 반납 완료."
+    assert _confirm_result_message(result) == "예약 번호 123 좌석 반납 완료."
+
+
+def test_confirm_result_message_synchronous_refusal_not_labeled_complete():
+    # ssuMCP answers status OK even when the cancel was refused upstream.
+    refused = "아직 입실 전이라 좌석을 반납할 수 없어요. 입실한 뒤 다시 시도해주세요."
+    result = json.dumps({"status": "OK", "data": refused})
+    assert _confirm_result_message(result) == refused
 
 
 def test_confirm_result_message_async_accept_not_labeled_complete():
@@ -1543,7 +1553,7 @@ def test_confirm_result_message_ambiguous():
 def test_confirm_result_message_unwraps_content_block_list():
     payload = json.dumps({"status": "OK", "data": "예약 번호 9 좌석 반납 완료."})
     result = [{"type": "text", "text": payload}]
-    assert _confirm_result_message(result) == "예약 확정 완료: 예약 번호 9 좌석 반납 완료."
+    assert _confirm_result_message(result) == "예약 번호 9 좌석 반납 완료."
 
 
 def test_confirm_result_message_non_ok_status_without_user_message():
