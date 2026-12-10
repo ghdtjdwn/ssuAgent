@@ -169,7 +169,7 @@ _TOOL_LABELS: dict[str, str] = {
     "prepare_reserve_library_seat": "좌석 예약 준비 중...",
     "prepare_swap_library_seat": "좌석 이석 준비 중...",
     "prepare_cancel_library_seat": "좌석 반납 준비 중...",
-    "confirm_action": "예약 확정 중...",
+    "confirm_action": "요청 처리 중...",
     "get_library_available_seats": "이용 가능 좌석 조회 중...",
     "get_library_seat_status": "좌석 상태 확인 중...",
     "get_library_seat_catalog": "좌석 목록 조회 중...",
