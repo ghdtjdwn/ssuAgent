@@ -499,3 +499,32 @@ def test_public_question_with_session_does_not_tell_user_to_connect() -> None:
 
     anonymous = _build_academic_prompt(authenticated=False, has_session=False)
     assert "[u-SAINT 연결 없음]" in anonymous
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question", ["내일 수업 몇 시야?", "오늘 내 시간표 알려줘", "유세인트 시간표"]
+)
+async def test_connected_timetable_uses_saint_schedule(question):
+    sessions = []
+
+    @tool
+    def get_my_schedule(mcp_session_id: str) -> str:
+        """현재 학기 시간표 조회."""
+        sessions.append(mcp_session_id)
+        return '{"terms": []}'
+
+    llm = _SpyAcademicLLM(
+        responses=[
+            AIMessage(
+                content="", tool_calls=[{"name": "get_my_schedule", "args": {}, "id": "schedule-1"}]
+            ),
+            AIMessage(content="수업이 없습니다."),
+        ]
+    )
+    graph = build_academic_agent([connected_auth_status, get_my_schedule], llm=llm).compile()
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content=question)], "mcp_session_id": "test-saint"}
+    )
+    assert "get_my_schedule" in llm.visible_tool_names
+    assert sessions == ["test-saint"]

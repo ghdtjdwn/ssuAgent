@@ -383,6 +383,7 @@ def test_deterministic_route_exact_library_transcript() -> None:
     "message_text",
     [
         "LMS 대시보드 보여줘",
+        "내일 수업 자료 보여줘",
         "LMS에서 이번 주 과제 보여줘",
         "지금 수강중인 수업 모든 강의 파일을 다운받고 싶어",
     ],
@@ -709,3 +710,78 @@ async def test_routing_hands_off_without_a_second_supervisor_call():
     # The current time reaches the model but never the checkpoint.
     assert "현재 시각" in repr(llm.seen_inputs[0]) and "현재 시각" in repr(llm.seen_inputs[1])
     assert "현재 시각" not in repr(result["messages"])
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "오늘 내 시간표 알려줘",
+        "내 오늘 시간표",
+        "오늘 시간표 알려줘",
+        "내 수업 시간표",
+        "내일 수업 몇 시야?",
+        "월요일 강의가 몇 개야?",
+        "시간표 보여 줘",
+        "내 이번 학기 시간표를 조회하고 오늘 수업 개수만 알려줘.",
+        "이번 학기 시간표 알려줘",
+        "유세인트 시간표 확인해 줘",
+        "LMS 말고 유세인트(u-SAINT) 시간표를 직접 조회해줘",
+    ],
+)
+def test_personal_timetable_goes_to_academic(question: str):
+    state = {"messages": [HumanMessage(content=question)]}
+    assert _deterministic_route(state) == "academic_agent"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "셔틀버스 시간표 알려줘",
+        "국제 시간표",
+        "내 시간표와 강의 자료",
+        "내 시간표랑 대출 현황",
+        "내 시간표랑 시험 일정",
+        "내 시간표 짜는 방법",
+        "수강 신청 시간표 작성법",
+        "도서관 운영 시간표 알려줘",
+        "시간표랑 이번 주 과제 같이 알려줘",
+        "내 시간표랑 학식 메뉴 같이 알려줘",
+        "내 시간표랑 도서관 잔여 좌석 조회해줘",
+        "내 시간표와 LMS 수업 목록 알려줘",
+    ],
+)
+def test_mixed_or_public_timetable_stays_with_supervisor(question: str):
+    assert _deterministic_route({"messages": [HumanMessage(content=question)]}) is None
+
+
+@pytest.mark.asyncio
+async def test_timetable_route_reaches_academic_auth_gate():
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from ssu_agent.agents.academic import _ACADEMIC_LOGIN_MESSAGE
+
+    graph = await build_supervisor_graph(
+        all_tools=[],
+        llm=_RaisingLLM(responses=[AIMessage(content="unused")]),
+        checkpointer=MemorySaver(),
+    )
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content="오늘 내 시간표 알려줘")], "mcp_session_id": None},
+        config={"configurable": {"thread_id": "timetable-auth-gate"}},
+    )
+    assert result["messages"][-1].content.endswith(_ACADEMIC_LOGIN_MESSAGE)
+
+
+@pytest.mark.parametrize(
+    "previous,expected", [("내 시간표", "academic_agent"), ("내 성적", None), ("학식", None)]
+)
+def test_timetable_follow_up_is_scoped_to_last_turn(previous, expected):
+    from ssu_agent.agents.academic import _requires_private_academic_context
+
+    messages = [
+        HumanMessage(content=previous),
+        AIMessage(content="[학사 에이전트] 답변"),
+        HumanMessage(content="내일은?"),
+    ]
+    assert _deterministic_route({"messages": messages}) == expected
+    assert _requires_private_academic_context(messages) is (expected is not None)

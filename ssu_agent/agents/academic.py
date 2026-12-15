@@ -33,6 +33,9 @@ from ssu_agent.tool_results import content_to_text
 _SYSTEM_PROMPT_BASE = """당신은 숭실대학교 학사 정보 전문 AI 어시스턴트입니다.
 
 담당 영역:
+- 개인 수업 시간표와 강의 시간·장소 조회. 인증된 경우 get_my_schedule을 사용하세요.
+  학기 지정이 없으면 연도와 학기를 생략하고, 오늘·내일·요일 질문은 조회한 시간표에서
+  해당 요일만 확인하세요. 학사 달력이나 LMS 과목 목록으로 수업 시간을 추측하지 마세요.
 - 성적 조회 및 GPA 시뮬레이션
 - 졸업 요건 확인 및 정책 근거 RAG 검색
 - 학사 일정 조회
@@ -52,10 +55,9 @@ get_academic_policy_brief)를 조회해 그 근거로 답하세요. 학교 규�
 도착해야 하므로 이미 받은 결과를 같은 도구로 다시 확인하지 마세요."""
 
 _ACADEMIC_LOGIN_MESSAGE = (
-    "개인별로 남은 졸업 요건과 성적·학점 현황은 u-SAINT 연결 후 확인할 수 있어요. "
+    "내 시간표, 성적, 졸업 요건 등 개인 학사 정보는 u-SAINT 연결 후 확인할 수 있어요. "
     "화면 상단의 ‘연결’을 열어 u-SAINT를 연결한 뒤 같은 질문을 다시 보내 주세요. "
-    "학번·비밀번호 같은 로그인 정보는 채팅에 입력하지 않아도 돼요.\n\n"
-    '로그인 없이 일반 기준만 보고 싶다면 "일반 졸업 기준 알려줘"라고 말해 주세요.'
+    "학번·비밀번호 같은 로그인 정보는 채팅에 입력하지 않아도 돼요."
 )
 _ACADEMIC_STATUS_UNAVAILABLE_MESSAGE = (
     "u-SAINT 연결 상태를 지금 확인하지 못했어요. 잠시 후 다시 보내거나 화면 상단의 ‘연결’에서 "
@@ -112,6 +114,40 @@ def _last_human_message_text(messages: list) -> str:
     return ""
 
 
+# Keep the supervisor shortcut and the SAINT tool gate in agreement.
+_TIMETABLE_QUERY = re.compile(
+    r"(?:^|[\s,?!])(?:내|제|나의|저의|오늘|내일|모레|[월화수목금토일]요일|이번\s*학기|유세인트(?:\(u-saint\))?|u-saint)"
+    r"\s*(?:이번\s*학기\s*)?(?:수업\s*|강의\s*)?시간표"
+    r"|^(?:수업\s*)?시간표(?:$|[? !]|를|좀|보여|알려|조회)"
+    r"|(?:^|[\s,?!])(?:오늘|내일|모레|[월화수목금토일]요일)\s*(?:내\s*)?(?:수업|강의)"
+    r"\s*(?:이|가|은|는)?\s*(?:몇\s*시|몇\s*개|뭐|언제|있어|있나|어디)",
+    re.IGNORECASE,
+)
+_OTHER_TIMETABLE_INTENT = re.compile(
+    r"버스|셔틀|열차|운행|도서|좌석|열람실|예약|대출|학식|식단|메뉴|캠퍼스|시설|공지|과제|마감"
+    r"|시험|자료|다운|내려받|강의계획|작성|짜는|짜줘|만들|추천|예시|수강\s*신청|lms(?!\s*말고)",
+    re.IGNORECASE,
+)
+
+
+def is_timetable_request(messages: list) -> bool:
+    """Only inherit a day-only follow-up from an immediately preceding timetable turn."""
+    text = _last_human_message_text(messages).strip()
+    if re.fullmatch(
+        r"(?:그럼\s*)?(?:오늘|내일|모레|[월화수목금토일]요일)(?:은|는)?(?:요)?[?!.\s]*", text
+    ):
+        context = latest_turn_messages(drop_routing_messages(messages), agent_tag="학사 에이전트")
+        questions = [m for m in context if isinstance(m, HumanMessage)]
+        if len(questions) != 2:
+            return False
+        text = content_to_text(questions[0].content).strip()
+    return bool(
+        _TIMETABLE_QUERY.search(text)
+        and not _OTHER_TIMETABLE_INTENT.search(text)
+        and not _PUBLIC_POLICY_RE.search(text)
+    )
+
+
 def _requires_private_academic_data(text: str) -> bool:
     """Distinguish personal status lookups from public policy questions."""
     if not _ACADEMIC_DATA_RE.search(text):
@@ -148,7 +184,7 @@ def _is_ambiguous_academic_follow_up(text: str) -> bool:
 def _requires_private_academic_context(messages: list) -> bool:
     """Classify the current request, inheriting only an ambiguous academic follow-up."""
     current_text = _last_human_message_text(messages)
-    if _requires_private_academic_data(current_text):
+    if is_timetable_request(messages) or _requires_private_academic_data(current_text):
         return True
     if not _is_ambiguous_academic_follow_up(current_text):
         return False
