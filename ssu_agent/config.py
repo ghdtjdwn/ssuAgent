@@ -57,6 +57,12 @@ AGENT_API_KEY_REQUIRED: bool = os.getenv("AGENT_API_KEY_REQUIRED", "false").stri
     "true",
     "yes",
 }
+# /docs, /redoc and /openapi.json. Off unless set, so a deployed instance does not serve them.
+AGENT_API_DOCS_ENABLED: bool = os.getenv("AGENT_API_DOCS_ENABLED", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
 
 # Per-IP inbound rate limit for /agent/* (slowapi syntax, e.g. "30/minute").
 # Mirrors ssuMCP ADR 0061: these endpoints fan out to paid LLM providers, so an

@@ -671,7 +671,15 @@ class _RequestBodyTooLarge(Exception):
     pass
 
 
-app = FastAPI(title="ssuAgent", version="0.2.0", lifespan=_lifespan)
+app = FastAPI(
+    title="ssuAgent",
+    version="0.2.0",
+    lifespan=_lifespan,
+    # Interactive API docs are for local development; a deployed instance serves none.
+    docs_url="/docs" if config.AGENT_API_DOCS_ENABLED else None,
+    redoc_url="/redoc" if config.AGENT_API_DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if config.AGENT_API_DOCS_ENABLED else None,
+)
 app.add_middleware(RequestBodyLimitMiddleware)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)

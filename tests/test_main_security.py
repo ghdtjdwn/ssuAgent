@@ -869,3 +869,9 @@ async def test_duplicate_resume_is_rejected_until_stream_finishes(client, monkey
             release.set()
             assert (await first).status_code == 200
         assert (await api.post("/agent/resume", json=body)).status_code == 200
+
+
+def test_api_docs_are_not_served_by_default():
+    client = TestClient(main.app)
+    statuses = [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")]
+    assert statuses == [404, 404, 404]
