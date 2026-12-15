@@ -99,8 +99,11 @@ AGENT_STORAGE_TIMEOUT_SECONDS: float = float(os.getenv("AGENT_STORAGE_TIMEOUT_SE
 AGENT_CAPABILITY_SCRUB_BATCH_SIZE: int = int(os.getenv("AGENT_CAPABILITY_SCRUB_BATCH_SIZE", "500"))
 AGENT_CAPABILITY_SCRUB_MAX_ROWS: int = int(os.getenv("AGENT_CAPABILITY_SCRUB_MAX_ROWS", "100000"))
 
-# psycopg AsyncConnectionPool ceiling for LangGraph checkpointer traffic.
-AGENT_PG_POOL_MAX_SIZE: int = int(os.getenv("AGENT_PG_POOL_MAX_SIZE", "5"))
+# psycopg AsyncConnectionPool ceiling. Every running turn uses it for owner checks, usage
+# admission, checkpoint writes and records, so it must not be smaller than
+# AGENT_MAX_CONCURRENT_TURNS (18): with 5, turns queued for a connection under load and the
+# 2-second storage steps failed as SERVICE_BUSY. Connections open on demand (pool minimum 4).
+AGENT_PG_POOL_MAX_SIZE: int = int(os.getenv("AGENT_PG_POOL_MAX_SIZE", "20"))
 
 
 def _secret(name: str) -> str:

@@ -24,8 +24,10 @@ def _pool_size_for_env(value: str | None) -> int:
         importlib.reload(config)
 
 
-def test_pg_pool_max_size_default_is_five() -> None:
-    assert _pool_size_for_env(None) == 5
+def test_pg_pool_max_size_default_covers_every_concurrent_turn() -> None:
+    default = _pool_size_for_env(None)
+    assert default == 20
+    assert default >= config.AGENT_MAX_CONCURRENT_TURNS
 
 
 def test_pg_pool_max_size_env_override_honored() -> None:

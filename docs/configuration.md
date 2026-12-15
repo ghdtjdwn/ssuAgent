@@ -140,7 +140,7 @@ scrub, explicit DELETE, retention과 saver trigger는 모두 owner row를 먼저
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq provider model |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Google provider model |
 | `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter provider model (무료 모델 router slug) |
-| `AGENT_PG_POOL_MAX_SIZE` | `5` | psycopg async connection pool 상한 |
+| `AGENT_PG_POOL_MAX_SIZE` | `20` | psycopg async connection pool 상한. 동시 대화 수(`AGENT_MAX_CONCURRENT_TURNS`)보다 작으면 안 된다 |
 
 model 변경은 provider별 tool-call 형식과 routing/safety 평가를 함께 검증한다. Claude 모델과 effort는
 실제 graph를 거치는 [live eval](../evals/README.md#live-model-eval)로 비교한다. Claude 요청은 system

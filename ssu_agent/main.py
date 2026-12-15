@@ -244,8 +244,7 @@ async def _lifespan(app: FastAPI):
     metrics_server = None
     async with AsyncConnectionPool(
         conninfo=config.DATABASE_URL,
-        # Pool ceiling ~= concurrent streams x checkpointer ops. Five fits the
-        # current single-pod dozens-of-users shape; raise with replicas/HPA per load test.
+        # Sized to cover every concurrently running turn; see config.AGENT_PG_POOL_MAX_SIZE.
         max_size=config.AGENT_PG_POOL_MAX_SIZE,
         kwargs={"autocommit": True, "prepare_threshold": 0},
     ) as pool:
