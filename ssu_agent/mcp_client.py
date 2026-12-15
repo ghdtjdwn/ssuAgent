@@ -74,6 +74,15 @@ def wrap_mcp_tool_for_retry(
     *,
     retry_backoff_seconds: float = _DEFAULT_RETRY_BACKOFF_SECONDS,
 ) -> BaseTool:
+    # A lost response does not mean that the server did not commit the change.
+    # Replaying even a prepare can supersede the action shown on the approval card.
+    if tool.name.startswith(("prepare_", "confirm_", "logout_")) or tool.name in {
+        "wait_for_library_seat",
+        "cancel_library_wait",
+        "export_all_lms_materials",
+        "start_auth",
+    }:
+        return tool
     if isinstance(tool, _RetryingMCPTool):
         return tool
     return _RetryingMCPTool(tool, retry_backoff_seconds=retry_backoff_seconds)

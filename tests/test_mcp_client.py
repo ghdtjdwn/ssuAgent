@@ -161,3 +161,49 @@ def test_mcp_client_identifies_itself_to_the_server():
 
     # fastmcp keeps the handshake arguments here; client_info is what the server reads.
     assert adapter._client._session_kwargs["client_info"].name == "ssuAgent"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "confirm_action",
+        "prepare_reserve_library_seat",
+        "wait_for_library_seat",
+        "cancel_library_wait",
+        "prepare_lms_material_export",
+        "confirm_lms_material_export",
+        "export_all_lms_materials",
+    ],
+)
+async def test_write_is_not_replayed_when_response_is_lost(name):
+    calls = 0
+
+    async def uncertain_write() -> str:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("response lost")
+
+    wrapped = wrap_mcp_tool_for_retry(
+        StructuredTool.from_function(coroutine=uncertain_write, name=name, description="write"),
+        retry_backoff_seconds=0,
+    )
+    with pytest.raises(httpx.ReadTimeout):
+        await wrapped.ainvoke({})
+    assert calls == 1
+
+
+async def test_startup_discovery_is_bounded(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from ssu_agent import config, mcp_client
+    from ssu_agent.supervisor.graph import build_supervisor_graph
+
+    async def stuck():
+        await asyncio.sleep(1)
+        raise AssertionError("discovery did not stop")
+
+    monkeypatch.setattr(config, "AGENT_TURN_DEADLINE_SECONDS", 0.02)
+    monkeypatch.setattr(mcp_client, "create_mcp_client", lambda: SimpleNamespace(list_tools=stuck))
+    with pytest.raises(TimeoutError):
+        await build_supervisor_graph()

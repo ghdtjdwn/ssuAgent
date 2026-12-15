@@ -825,3 +825,47 @@ async def test_stream_graph_hides_exception_detail(monkeypatch: pytest.MonkeyPat
     joined = "".join(chunks)
     assert "postgres://secret" not in joined
     assert '"type": "error"' in joined
+
+
+def test_required_login_blocks_legacy_anonymous_threads(client, owner_pool, monkeypatch):
+    monkeypatch.setattr(main.config, "AGENT_REQUIRE_PRINCIPAL", True)
+    owner_pool.owners["legacy"] = (None, None)
+    body = {"thread_id": "legacy", "principal": "student-a"}
+    for path, extra in (("stream", {"message": "hi"}), ("resume", {"approved": False})):
+        response = client.post(f"/agent/{path}", json={**body, **extra})
+        assert response.status_code == 403
+    response = client.request("DELETE", "/agent/threads/legacy", json={"principal": "student-a"})
+    assert response.status_code == 403
+    assert owner_pool.owners["legacy"] == (None, None)
+
+
+async def test_duplicate_resume_is_rejected_until_stream_finishes(client, monkeypatch):
+    import asyncio
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def blocking_stream(*args):
+        calls.append(1)
+        entered.set()
+        await release.wait()
+        yield 'data: {"type":"done"}\n\n'
+
+    monkeypatch.setattr(main, "_stream_graph", blocking_stream)
+    body = {"thread_id": "single-resume", "approved": True, "principal": "student-a"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+    ) as api:
+        first = asyncio.create_task(api.post("/agent/resume", json=body))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            duplicate = await asyncio.wait_for(
+                api.post("/agent/resume", json={**body, "approved": False}), 1
+            )
+            assert duplicate.status_code == 409
+            assert len(calls) == 1
+        finally:
+            release.set()
+            assert (await first).status_code == 200
+        assert (await api.post("/agent/resume", json=body)).status_code == 200

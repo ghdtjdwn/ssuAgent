@@ -119,6 +119,8 @@ class TurnUsage:
     tool_calls: int = 0
     cost_microusd: float = 0.0
     models: dict[str, int] = field(default_factory=dict)
+    # Charge the same KST day even if streaming ends after midnight.
+    usage_day: date = field(default_factory=lambda: kst_today())
 
     def add_model_call(self, message: Any, default_model: str) -> None:
         """Add one finished model call (an on_chat_model_end output message).
@@ -565,7 +567,7 @@ storage_failures = _StorageFailures()
 
 async def record_and_alert(pool, ref: str | None, usage: TurnUsage, count_turn: bool) -> None:
     """Persist a finished turn (one retry) and send any newly crossed alert. Never raises."""
-    day = kst_today()
+    day = usage.usage_day
     totals = None
     for attempt in range(2):
         try:

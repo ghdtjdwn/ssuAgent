@@ -17,6 +17,7 @@ import pytest
 from anthropic.types import Usage
 from langchain_anthropic.chat_models import _create_usage_metadata
 from langchain_core.messages import AIMessage
+from psycopg import OperationalError
 
 from ssu_agent import config, main, usage
 from tests.test_main_security import client, owner_pool  # noqa: F401 - fixtures
@@ -701,8 +702,11 @@ def test_service_bound_is_sized_from_the_accepted_overshoot():
     assert config.AGENT_MAX_CONCURRENT_TURNS * worst_turn <= 5.0
 
 
-def test_stuck_storage_before_the_turn_gives_the_busy_answer(client, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_storage_failure_before_turn_returns_busy(client, monkeypatch, disconnect):  # noqa: F811
     async def stuck(*args, **kwargs):
+        if disconnect:
+            raise OperationalError("private database details")
         await asyncio.sleep(10)
 
     monkeypatch.setattr(config, "AGENT_STORAGE_TIMEOUT_SECONDS", 0.05)
@@ -717,3 +721,45 @@ def test_stuck_storage_before_the_turn_gives_the_busy_answer(client, monkeypatch
             {"type": "error", **main._BUSY_SERVICE},
             {"type": "done"},
         ]
+
+
+async def test_turn_cost_stays_on_admission_day_across_midnight(monkeypatch, recorded):
+    from datetime import timedelta
+
+    start = usage.kst_today()
+    days = []
+
+    async def admit(pool, ref, day=None):
+        days.append(day)
+        monkeypatch.setattr(usage, "kst_today", lambda: start + timedelta(days=1))
+
+    async def save(pool, ref, turn, count_turn, day):
+        days.append(day)
+        return {}
+
+    monkeypatch.setattr(usage, "admit_turn", admit)
+    monkeypatch.setattr(usage, "record_turn", save)
+    monkeypatch.setattr(main, "_graph", _Graph(_TURN_EVENTS))
+    await _turn("midnight")
+    _, turn, _ = recorded[0]
+    await usage.record_and_alert(main._pool, "midnight", turn, False)
+    assert days == [start, start]
+
+
+async def test_flash_crowd_releases_capacity_after_refusing_excess(monkeypatch, recorded):
+    release = asyncio.Event()
+    monkeypatch.setattr(main, "_graph", _BlockingGraph(release))
+    monkeypatch.setattr(config, "AGENT_MAX_CONCURRENT_TURNS", 18)
+    tasks = [asyncio.create_task(_turn(f"visitor-{i}")) for i in range(100)]
+    try:
+        async with asyncio.timeout(3):
+            while sum(t.done() for t in tasks) < 82:
+                await asyncio.sleep(0.01)
+        assert main._running_turns == 18
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks)
+    assert sum(r[0].get("code") == "SERVICE_BUSY" for r in results) == 82
+    assert len(recorded) == 18
+    await _turn("after-burst")
+    assert len(recorded) == 19

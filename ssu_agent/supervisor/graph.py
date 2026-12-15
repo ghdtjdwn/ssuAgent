@@ -52,6 +52,7 @@ Streaming:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -65,6 +66,7 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
+from ssu_agent import config
 from ssu_agent.agents.academic import build_academic_agent
 from ssu_agent.agents.auth_guard import (
     contains_internal_auth_guidance,
@@ -469,7 +471,9 @@ async def build_supervisor_graph(
 
     if all_tools is None:
         client = create_mcp_client()
-        all_tools = wrap_mcp_tools_for_retry(await client.list_tools())
+        # Discovery runs at startup, outside the normal streaming deadline.
+        async with asyncio.timeout(config.AGENT_TURN_DEADLINE_SECONDS):
+            all_tools = wrap_mcp_tools_for_retry(await client.list_tools())
         # A renamed or removed ssuMCP tool silently drops out of its agent otherwise.
         missing = (_ACADEMIC_NAMES | _LMS_NAMES | _LIBRARY_NAMES) - {t.name for t in all_tools}
         if missing:

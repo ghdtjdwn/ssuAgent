@@ -80,6 +80,7 @@ import time
 import uuid
 from contextlib import aclosing, asynccontextmanager, suppress
 from contextvars import ContextVar
+from datetime import date
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
@@ -88,6 +89,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
+from psycopg import OperationalError
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -800,6 +802,8 @@ async def claim_or_verify_thread_owner(
                     raise HTTPException(status_code=410, detail="Conversation was deleted")
 
                 if stored_owner is None:
+                    if config.AGENT_REQUIRE_PRINCIPAL:
+                        raise HTTPException(status_code=403, detail=_THREAD_OWNER_FORBIDDEN_DETAIL)
                     await cur.execute(
                         "UPDATE thread_owners SET last_accessed_at = now() WHERE thread_id = %s",
                         (thread_id,),
@@ -856,7 +860,7 @@ def _owner_matches(
     principal: str | None,
 ) -> bool:
     if stored_owner is None:
-        return True
+        return not config.AGENT_REQUIRE_PRINCIPAL
     if stored_kind == "principal":
         return principal is not None and (
             hmac.compare_digest(stored_owner, _hash_principal(principal))
@@ -1282,13 +1286,13 @@ _BUSY_SERVICE = {
 }
 
 
-async def _admission(ref: str | None) -> dict | None:
+async def _admission(ref: str | None, day: date) -> dict | None:
     """Count the turn in the ledger; return the SSE error payload when refused."""
     if _pool is None:
         return None
     try:
         hit = await asyncio.wait_for(
-            usage.admit_turn(_pool, ref), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS
+            usage.admit_turn(_pool, ref, day), timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS
         )
     except Exception as exc:
         # Fail closed: a turn that cannot be counted cannot be capped. The same
@@ -1344,7 +1348,7 @@ async def _metered(
                 if caller is not None:
                     _running_callers.add(caller)
                     holds_caller = True
-                refusal = await _admission(usage_ref)
+                refusal = await _admission(usage_ref, turn.usage_day)
             if refusal is not None:
                 trace.outcome = _REFUSAL_OUTCOMES.get(
                     (refusal["code"], refusal.get("scope")), "service_busy"
@@ -1643,15 +1647,15 @@ async def _stream_graph(
 
 
 async def _bounded_storage(operation) -> bool:
-    """Run a storage step within AGENT_STORAGE_TIMEOUT_SECONDS; False when it timed out.
+    """Run a storage step within AGENT_STORAGE_TIMEOUT_SECONDS; False on timeout or disconnect.
 
     An exhausted pool otherwise waits psycopg's 30 s default and then fails with
     a 500 the client shows verbatim. HTTP errors (403, 410) pass through.
     """
     try:
         await asyncio.wait_for(operation, timeout=config.AGENT_STORAGE_TIMEOUT_SECONDS)
-    except TimeoutError:
-        logger.error("agent storage timed out before the turn")
+    except (TimeoutError, OperationalError) as exc:
+        logger.error("agent storage unavailable before the turn: %s", type(exc).__name__)
         await usage.storage_failures.failed("owner check")
         return False
     return True
@@ -1750,9 +1754,25 @@ async def stream_agent(request: Request, req: AgentRequest):
     )
 
 
+# One process, like the admission gate. Hold the slot across both the pending
+# check and the streamed graph execution, including client disconnects.
+_resuming: set[tuple[str, str | None]] = set()
+
+
+async def _exclusive_resume(req: ResumeRequest):
+    key = (req.thread_id, req.principal)
+    if key in _resuming:
+        raise HTTPException(status_code=409, detail="resume_in_progress")
+    _resuming.add(key)
+    try:
+        yield req
+    finally:
+        _resuming.discard(key)
+
+
 @app.post("/agent/resume", dependencies=[Depends(verify_agent_key)])
 @limiter.limit(lambda: config.AGENT_RATE_LIMIT)
-async def resume_agent(request: Request, req: ResumeRequest):
+async def resume_agent(request: Request, req: Annotated[ResumeRequest, Depends(_exclusive_resume)]):
     """Resume a graph paused by a library HITL interrupt.
 
     The client sends {approved: bool, action_id: int} after the user decides.
