@@ -67,7 +67,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from ssu_agent import config
-from ssu_agent.agents.academic import build_academic_agent
+from ssu_agent.agents.academic import build_academic_agent, is_timetable_request
 from ssu_agent.agents.auth_guard import (
     contains_internal_auth_guidance,
     sanitize_messages_for_model,
@@ -196,7 +196,8 @@ def _make_routing_tools() -> list[BaseTool]:
     def transfer_to_academic_agent(query: str) -> str:
         """Transfer to Academic Agent.
 
-        Use for: grades, GPA simulation, graduation requirements, academic
+        Use for: class timetables (시간표, get_my_schedule), grades, GPA simulation,
+        graduation requirements, academic
         calendar, chapel attendance, scholarships, and academic policy questions
         (credits, graduation criteria, scholarship eligibility).
         Provide `query` with the user's specific request.
@@ -295,7 +296,7 @@ _SUPERVISOR_PROMPT = """당신은 숭실대학교 AI 어시스턴트입니다.
    간단한 질문은 직접 도구를 호출해 답합니다.
 2. 도서관(library), 학사(academic), LMS 관련 전문 질문은 해당 에이전트로 전달합니다:
    - 도서관 좌석/예약/도서 → transfer_to_library_agent
-   - 성적/졸업/장학/학칙 → transfer_to_academic_agent
+   - 수업 시간표(u-SAINT, LMS 과목 목록 아님)/성적/졸업/장학/학칙 → transfer_to_academic_agent
    - LMS 과제, 마감일, 시험 일정, 공지사항(대시보드), 강의자료 조회·요약, 과목 공지,
      강의계획서, 비영상 자료 ZIP 내보내기(LMS 다운로드) → transfer_to_lms_agent
 
@@ -321,7 +322,7 @@ _SUPERVISOR_AUTH_FALLBACK = (
     "채팅에 입력하지 않아도 돼요."
 )
 _STANDALONE_DOMAIN_REQUEST_RE = re.compile(
-    r"도서관|좌석|예약|대출|도서|성적|졸업|장학|채플|학점|gpa|"
+    r"도서관|좌석|예약|대출|도서|시간표|성적|졸업|장학|채플|학점|gpa|"
     r"lms|과제|강의자료|수업자료|다운로드|학식|메뉴|식당|공지|캠퍼스|시설",
     re.IGNORECASE,
 )
@@ -399,11 +400,14 @@ def _is_library_awaiting_user_input(raw_text: str) -> bool:
 
 
 def _deterministic_route(state: SsuAgentState) -> str | None:
-    """Conservatively pre-route obvious library or LMS turns before the supervisor."""
+    """Conservatively pre-route clear domain requests before the supervisor."""
     messages = state.get("messages", [])
     user_text = _latest_human_message_text(messages).strip()
     if not user_text:
         return None
+
+    if is_timetable_request(messages):
+        return "academic_agent"
 
     if _LMS_DIRECT_ROUTE_RE.search(user_text) and not any(
         keyword in user_text for keyword in _LMS_DIRECT_ROUTE_CONFLICTS
@@ -576,6 +580,7 @@ async def build_supervisor_graph(
         START,
         route_from_start,
         {
+            "academic_agent": "academic_agent",
             "library_agent": "library_agent",
             "lms_agent": "lms_agent",
             "supervisor": "supervisor",
