@@ -4,6 +4,7 @@ import importlib
 import os
 
 import pytest
+from psycopg_pool import AsyncConnectionPool
 
 from ssu_agent import config, main
 
@@ -39,6 +40,8 @@ async def test_lifespan_uses_configured_pg_pool_max_size(monkeypatch: pytest.Mon
     created: list[dict[str, object]] = []
 
     class FakePool:
+        check_connection = AsyncConnectionPool.check_connection
+
         def __init__(self, **kwargs: object) -> None:
             self.kwargs = kwargs
             created.append(kwargs)
@@ -91,3 +94,6 @@ async def test_lifespan_uses_configured_pg_pool_max_size(monkeypatch: pytest.Mon
         assert main._pool is not None
 
     assert created[0]["max_size"] == 9
+    assert created[0]["kwargs"] == {"autocommit": True, "prepare_threshold": 0}
+    # Connections broken by a PostgreSQL restart are discarded, not handed to a turn.
+    assert created[0]["check"] is AsyncConnectionPool.check_connection

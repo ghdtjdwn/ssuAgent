@@ -247,6 +247,8 @@ async def _lifespan(app: FastAPI):
         # Sized to cover every concurrently running turn; see config.AGENT_PG_POOL_MAX_SIZE.
         max_size=config.AGENT_PG_POOL_MAX_SIZE,
         kwargs={"autocommit": True, "prepare_threshold": 0},
+        # Drop connections broken by a PostgreSQL restart instead of failing a turn on each.
+        check=AsyncConnectionPool.check_connection,
     ) as pool:
         try:
             metrics_server = _start_metrics()
