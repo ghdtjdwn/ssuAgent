@@ -138,7 +138,7 @@ def _rate_limit_identity(request: Request) -> str:
             f"v1:{client_id}".encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
-        if signature and hmac.compare_digest(signature, expected):
+        if signature and hmac.compare_digest(signature.encode(), expected.encode()):
             return f"proxy:{client_id}"
     # Direct/legacy traffic shares the actual socket bucket. In particular, an
     # arbitrary X-Forwarded-For header can no longer mint fresh limiter keys.
@@ -713,7 +713,7 @@ async def verify_agent_key(x_agent_key: str | None = Header(default=None)) -> No
     expected = config.AGENT_API_KEY
     if not expected:
         return
-    if not x_agent_key or not secrets.compare_digest(x_agent_key, expected):
+    if not x_agent_key or not secrets.compare_digest(x_agent_key.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Agent-Key")
 
 
@@ -1882,8 +1882,24 @@ async def delete_thread(
     return Response(status_code=204)
 
 
+_DEEP_HEALTH_CACHE_SECONDS = 30.0
+_deep_health_lock = asyncio.Lock()
+_deep_health_cache: tuple[float, int, dict[str, str]] | None = None
+
+
 @app.get("/healthz/deep")
 async def deep_health():
+    # Public and keyless: one shared probe per window, success or failure, so anonymous
+    # callers cannot spend this agent's per-IP quota on ssuMCP.
+    global _deep_health_cache
+    async with _deep_health_lock:
+        now = time.monotonic()
+        if _deep_health_cache is None or now - _deep_health_cache[0] >= _DEEP_HEALTH_CACHE_SECONDS:
+            _deep_health_cache = (now, *await _probe_mcp())
+    return JSONResponse(status_code=_deep_health_cache[1], content=_deep_health_cache[2])
+
+
+async def _probe_mcp() -> tuple[int, dict[str, str]]:
     try:
         client = create_mcp_client(timeout_seconds=_DEEP_HEALTH_MCP_TIMEOUT_SECONDS)
         await asyncio.wait_for(
@@ -1897,8 +1913,5 @@ async def deep_health():
             exception_types,
             http_statuses,
         )
-        return JSONResponse(
-            status_code=503,
-            content={"status": "DEGRADED", "mcp": "DOWN"},
-        )
-    return {"status": "UP", "mcp": "UP"}
+        return 503, {"status": "DEGRADED", "mcp": "DOWN"}
+    return 200, {"status": "UP", "mcp": "UP"}

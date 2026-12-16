@@ -55,7 +55,11 @@ _RID_RE = re.compile(
 def geo_from_headers(headers, agent_key: str | None) -> tuple[str | None, str | None]:
     """Country and city forwarded by the web proxy; only from a request with the proxy key."""
     expected = config.AGENT_API_KEY
-    if not expected or not agent_key or not secrets.compare_digest(agent_key, expected):
+    if (
+        not expected
+        or not agent_key
+        or not secrets.compare_digest(agent_key.encode(), expected.encode())
+    ):
         return None, None
     country = (headers.get("x-agent-geo-country") or "").strip().upper()
     if not _COUNTRY_RE.fullmatch(country):

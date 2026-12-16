@@ -8,6 +8,7 @@ lifespan (which opens a real Postgres pool) does not run.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import httpx
@@ -131,6 +132,11 @@ def owner_pool(monkeypatch: pytest.MonkeyPatch) -> _FakeOwnerPool:
     return pool
 
 
+@pytest.fixture(autouse=True)
+def _reset_deep_health_cache(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(main, "_deep_health_cache", None, raising=False)
+
+
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, owner_pool: _FakeOwnerPool) -> TestClient:
     # Endpoints resolve _stream_graph as a module global at call time, so this
@@ -244,6 +250,42 @@ def test_deep_health_reports_mcp_up(monkeypatch: pytest.MonkeyPatch, client: Tes
     assert resp.json() == {"status": "UP", "mcp": "UP"}
     assert fake_mcp_client.calls == 1
     assert captured["timeout_seconds"] == main._DEEP_HEALTH_MCP_TIMEOUT_SECONDS
+
+
+def test_deep_health_shares_one_probe_for_success_and_failure(monkeypatch: pytest.MonkeyPatch):
+    calls = 0
+    fail = False
+
+    class FakeMCPClient:
+        async def list_tools(self):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0)
+            if fail:
+                raise RuntimeError("ssuMCP unavailable")
+            return []
+
+    monkeypatch.setattr(main, "create_mcp_client", lambda *, timeout_seconds=None: FakeMCPClient())
+    now = 1000.0
+    monkeypatch.setattr(main.time, "monotonic", lambda: now)
+
+    async def scenario():
+        nonlocal fail, now
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://t"
+        ) as ac:
+            ok = await asyncio.gather(*(ac.get("/healthz/deep") for _ in range(10)))
+            assert {r.status_code for r in ok} == {200}
+            assert calls == 1
+            fail = True
+            now += main._DEEP_HEALTH_CACHE_SECONDS  # window over: one new probe, now failing
+            down = await asyncio.gather(*(ac.get("/healthz/deep") for _ in range(10)))
+            assert {r.status_code for r in down} == {503}
+            assert calls == 2
+            assert (await ac.get("/healthz/deep")).status_code == 503  # failure cached too
+            assert calls == 2
+
+    asyncio.run(scenario())
 
 
 def test_deep_health_reports_mcp_down(monkeypatch: pytest.MonkeyPatch, client: TestClient):
@@ -690,6 +732,12 @@ def test_stream_401_with_wrong_header(monkeypatch: pytest.MonkeyPatch, client: T
     assert resp.status_code == 401
 
 
+def test_stream_401_with_non_ascii_header(monkeypatch: pytest.MonkeyPatch, client: TestClient):
+    monkeypatch.setattr(config, "AGENT_API_KEY", "s3cret")
+    resp = _post_stream(client, headers={"X-Agent-Key": "k\u00e9y".encode("latin-1")})
+    assert resp.status_code == 401
+
+
 def test_stream_passes_with_correct_header(monkeypatch: pytest.MonkeyPatch, client: TestClient):
     monkeypatch.setattr(config, "AGENT_API_KEY", "s3cret")
     resp = _post_stream(client, headers={"X-Agent-Key": "s3cret"})
@@ -875,3 +923,15 @@ def test_api_docs_are_not_served_by_default():
     client = TestClient(main.app)
     statuses = [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")]
     assert statuses == [404, 404, 404]
+
+
+def test_rate_limit_identity_ignores_non_ascii_signature(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(config, "AGENT_API_KEY", "s3cret")
+    request = SimpleNamespace(
+        headers={
+            "x-agent-client-id": "a" * 64,
+            "x-agent-client-signature": "é" * 64,
+        },
+        client=SimpleNamespace(host="203.0.113.7"),
+    )
+    assert main._rate_limit_identity(request).startswith("socket:")

@@ -106,6 +106,7 @@ class _Headers(dict):
         ({"x-agent-geo-country": "KR", "x-agent-geo-city": "a%0A%22b"}, "k", ("KR", None)),
         ({"x-agent-geo-country": "KR", "x-agent-geo-city": "x" * 65}, "k", ("KR", None)),
         ({"x-agent-geo-country": "KR"}, "k", ("KR", None)),
+        ({"x-agent-geo-country": "KR", "x-agent-geo-city": "Seoul"}, "k\u00e9", (None, None)),
     ],
 )  # fmt: skip
 def test_geo_headers_need_the_proxy_key_and_a_valid_format(
