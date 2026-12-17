@@ -25,6 +25,7 @@ from ssu_agent.agents.library import (
     _extract_action_id,
     _format_public_seat_status,
     _has_pending_action,
+    _library_turn_messages,
     _public_seat_status_floor,
     build_library_agent,
     inner_react_tools,
@@ -70,6 +71,27 @@ def confirm_action(mcp_session_id: str, action_id: int) -> str:
 
 
 LIBRARY_TOOLS = [get_library_seat_status, prepare_reserve_library_seat, confirm_action]
+
+
+def test_followup_sees_final_return_not_stale_preparation():
+    request = HumanMessage(content="내 좌석 반납해줘")
+    prepared = ToolMessage(
+        content=json.dumps({"status": "OK", "data": {"actionId": 42}}), tool_call_id="prep"
+    )
+    outcome = AIMessage(content="[도서관 에이전트] 좌석 반납 완료.", name="library_agent")
+    followup = HumanMessage(content="지금 내 좌석이 남았어?")
+    history = [
+        request,
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "prepare_cancel_library_seat", "args": {}, "id": "prep"}],
+        ),
+        prepared,
+        outcome,
+        followup,
+    ]
+    assert _library_turn_messages(history) == [request, outcome, followup]
+    assert prepared in history
 
 
 # ── Unit: _extract_action_id ──────────────────────────────────────────────────

@@ -294,7 +294,20 @@ def _library_turn_messages(messages: list) -> list:
             compatible.append(message.model_copy(update={"name": _LIBRARY_AGENT_NAME}))
         else:
             compatible.append(message)
-    return latest_turn_messages(compatible, agent_tag="도서관 에이전트")
+    recent = latest_turn_messages(compatible, agent_tag="도서관 에이전트")
+    # confirm_action runs outside the model's tool loop. Once the gate has
+    # answered, replaying only the prepare call makes a completed return look
+    # pending. Keep the request and the gate's outcome, not the stale plan.
+    current = latest_turn_messages(recent)
+    previous = recent[: len(recent) - len(current)]
+    if (
+        previous
+        and isinstance(previous[-1], AIMessage)
+        and previous[-1].name == _LIBRARY_AGENT_NAME
+        and _extract_action_id(previous) is not None
+    ):
+        return [previous[0], previous[-1], *current]
+    return recent
 
 
 def _build_library_prompt(authenticated: bool) -> str:
