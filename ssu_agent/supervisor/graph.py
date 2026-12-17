@@ -258,6 +258,7 @@ _LIBRARY_LOGIN_GATE_RE = re.compile(
 _LIBRARY_COMPLETED_OUTCOME_MARKERS = (
     "예약 완료",
     "예약이 취소되었습니다",
+    "요청을 실행하지 않았어요",
     "예약 실패",
     "접수했습니다",
 )

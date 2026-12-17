@@ -243,5 +243,7 @@ async def test_full_graph_resume_denied_streams_cancel_without_confirm(
     resumed = await _collect(main.build_resume_command(req), config, "fresh-session")
 
     assert confirm_calls == []
-    assert any(e["type"] == "text" and "예약이 취소되었습니다." in e["content"] for e in resumed)
+    reply = "".join(e["content"] for e in resumed if e["type"] == "text")
+    assert "요청을 실행하지 않았어요" in reply
+    assert "예약이 취소" not in reply
     assert resumed[-1]["type"] == "done"

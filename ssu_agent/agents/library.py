@@ -906,7 +906,7 @@ def build_library_agent(
             )
         else:
             msg = AIMessage(
-                content="[도서관 에이전트] 예약이 취소되었습니다.",
+                content="[도서관 에이전트] 요청을 실행하지 않았어요. 기존 예약은 그대로예요.",
                 name=_LIBRARY_AGENT_NAME,
             )
 
