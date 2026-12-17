@@ -163,9 +163,12 @@ _MCP_SESSION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _THREAD_OWNER_FORBIDDEN_DETAIL = "이 대화는 현재 세션의 소유가 아닙니다."
 _UNBOUND_STREAM_SESSION = object()
 _STREAM_AUTH_FALLBACK = (
-    "학교 서비스 연결은 화면 상단의 ‘연결’에서 진행해 주세요. 로그인 정보나 내부 인증 값은 "
-    "채팅에 입력하지 않아도 돼요."
+    "학교 서비스 연결은 화면 상단의 ‘연결’(휴대폰에서는 1/3 같은 숫자)에서 진행해 주세요. 로그인 "
+    "정보나 내부 인증 값은 채팅에 입력하지 않아도 돼요."
 )
+# Sub-agent messages keep "[학사 에이전트]"-style tags for routing (ADR 0018-0020);
+# users only see the text after them.
+_AGENT_TAG_RE = re.compile(r"^\s*\[(?:도서관|학사|LMS) 에이전트\]\s*")
 
 _TOOL_LABELS: dict[str, str] = {
     "prepare_reserve_library_seat": "좌석 예약 준비 중...",
@@ -193,6 +196,13 @@ _TOOL_LABELS: dict[str, str] = {
     "get_meal_weekly": "주간 식단 조회 중...",
     "get_dorm_weekly_meal": "기숙사 주간 식단 조회 중...",
     "search_campus_facilities": "캠퍼스 시설 검색 중...",
+    # 학교 공지
+    "get_recent_notices": "최신 공지 조회 중...",
+    "search_notices": "공지 검색 중...",
+    "list_notice_categories": "공지 분류 조회 중...",
+    "get_notice_detail": "공지 본문 읽는 중...",
+    "get_active_notices": "진행 중인 공지 조회 중...",
+    "get_department_notices": "학과·부서 공지 조회 중...",
     # LMS (강의/과제/자료 내보내기)
     "get_my_lms_courses": "수강 강의 조회 중...",
     "get_my_lms_materials": "강의자료 조회 중...",
@@ -214,6 +224,8 @@ _TOOL_LABELS: dict[str, str] = {
     "search_academic_policy_sources": "학칙 근거 검색 중...",
     "check_scholarship_policy": "장학 정책 확인 중...",
     "evaluate_graduation_with_policy": "졸업 요건 평가 중...",
+    "classify_academic_question": "질문 유형 확인 중...",
+    "list_academic_policy_sources": "학칙 출처 조회 중...",
     # 도서관 대기 · 열람실 좌석
     "get_room_available_seats": "열람실 좌석 조회 중...",
     "get_library_wait_status": "예약 상태 확인 중...",
@@ -1421,6 +1433,7 @@ async def _stream_graph(
     stripper = _FunctionTagStripper()
 
     def text_frame(content: str) -> str:
+        content = _AGENT_TAG_RE.sub("", content, count=1)
         trace.answer.append(content)  # the answer as the client received it
         return _sse({"type": "text", "content": content})
 

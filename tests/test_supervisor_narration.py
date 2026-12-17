@@ -9,6 +9,7 @@ flushes it only when the supervisor answered directly (no routing).
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import AsyncIterator
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -202,7 +203,7 @@ async def test_subagent_tool_preamble_is_dropped(monkeypatch) -> None:
 
     text = "".join(e["content"] for e in out if e["type"] == "text")
     assert "현황을 확인해드리겠습니다" not in text
-    assert text == "[도서관 에이전트] 도서관 로그인 후 확인할 수 있습니다."
+    assert text == "도서관 로그인 후 확인할 수 있습니다."
 
 
 async def test_failed_provider_partial_text_is_dropped_before_fallback(monkeypatch) -> None:
@@ -219,7 +220,7 @@ async def test_failed_provider_partial_text_is_dropped_before_fallback(monkeypat
     out = await _collect()
 
     text = "".join(e["content"] for e in out if e["type"] == "text")
-    assert text == "[학사 에이전트] 최종 답변"
+    assert text == "최종 답변"
 
 
 async def test_failed_supervisor_partial_text_is_dropped_before_fallback(monkeypatch) -> None:
@@ -254,6 +255,15 @@ async def test_failed_supervisor_partial_text_is_dropped_before_fallback(monkeyp
     assert text == "최종 supervisor 답변"
 
 
+def test_every_ssumcp_tool_has_a_korean_activity_label() -> None:
+    # The chat shows this label while a tool runs; without one it showed the raw name.
+    inventory = json.loads(
+        (Path(__file__).parent / "fixtures" / "ssumcp_tools.json").read_text(encoding="utf-8")
+    )["tools"]
+    unlabeled = {tool["name"] for tool in inventory} - main._TOOL_LABELS.keys()
+    assert not unlabeled, f"add to ssu_agent/main.py _TOOL_LABELS: {sorted(unlabeled)}"
+
+
 async def test_supervisor_direct_answer_is_kept(monkeypatch) -> None:
     # No routing: the supervisor's own answer IS the response and must be shown.
     events = [_model("agent", "안녕하세요! 무엇을 도와드릴까요?", tags=["supervisor_llm"])]
@@ -277,7 +287,7 @@ async def test_replaced_subagent_auth_url_is_not_flushed_after_safe_reply(monkey
     out = await _collect()
 
     text = "".join(e["content"] for e in out if e["type"] == "text")
-    assert text == safe_reply
+    assert text == "화면 상단의 ‘연결’에서 u-SAINT를 연결해 주세요."
     assert unsafe_url not in text
     assert "/api/mcp/auth/" not in text
 
