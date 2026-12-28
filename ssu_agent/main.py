@@ -1469,7 +1469,8 @@ async def _stream_graph(
                 supervisor_buf = ""
 
             elif etype == "on_custom_event" and name == AGENT_TEXT_EVENT:
-                # A code-built sub-agent answer whose checkpointed copy is redacted.
+                # Code-built text that is not checkpointed as sent: an answer whose saved
+                # copy is redacted, or the notice naming the domains this turn skips.
                 subagent_buf = ""
                 cleaned = stripper.feed(str((event.get("data") or {}).get("text", "")))
                 if cleaned:
