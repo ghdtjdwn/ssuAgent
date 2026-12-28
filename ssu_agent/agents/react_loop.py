@@ -54,6 +54,9 @@ logger = logging.getLogger(__name__)
 # while stopping exploratory re-call storms that used to push latency past 60s.
 _MAX_TOOL_TURNS = 4
 EMPTY_RESPONSE_FALLBACK = "요청을 처리하지 못했어요. 다시 한 번 구체적으로 말씀해 주세요."
+TURN_LIMIT_MESSAGE = (
+    "한 번에 조회할 수 있는 횟수를 다 써서 답을 끝내지 못했어요. 질문 범위를 좁혀 다시 보내 주세요."
+)
 UPSTREAM_TOOL_UNAVAILABLE_MESSAGE = (
     "연결된 서비스에서 요청한 정보를 가져오지 못했어요. 잠시 후 다시 시도해 주세요."
 )
@@ -321,7 +324,8 @@ async def run_react_loop(
     the request: a call past it is answered with READ_LIMIT_RESULT instead of run, so
     a long document cannot grow the prompt without bound within one turn. Those calls
     also run one at a time: ssuMCP converts one body at a time and answers a second
-    concurrent read with a retryable BUSY.
+    concurrent read with a retryable BUSY. A loop whose last allowed turn still calls a
+    tool has no answer to give and ends in TURN_LIMIT_MESSAGE.
 
     An answer built from grades or academic records (privacy.ACADEMIC_RECORD_TOOLS)
     reaches the client through the model stream only; the checkpointed message
@@ -515,6 +519,13 @@ async def run_react_loop(
                         request_mcp_session_id(state),
                     )
                 )
+            else:
+                # The last allowed turn still asked for tools, so no answer was written.
+                logger.warning("[%s] provider=%s ended at the tool turn limit", tag, provider)
+                return {
+                    "messages": [AIMessage(content=f"[{tag}] {TURN_LIMIT_MESSAGE}")],
+                    "active_agent": None,
+                }
 
             apply_empty_response_fallback(history[new_from:])
             last_ai = next(

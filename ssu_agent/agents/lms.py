@@ -75,8 +75,8 @@ _READ_LIMIT = 3
 _READ_TOOL_NAMES = frozenset(
     {"read_lms_material", "read_lms_assignment", "read_lms_announcement", "read_lms_syllabus"}
 )
-# A body read takes list -> (materials) -> read -> answer, one more step than a list.
-_MAX_TOOL_TURNS = 5
+# courses -> materials -> _READ_LIMIT reads -> one refused read -> answer.
+_MAX_TOOL_TURNS = _READ_LIMIT + 4
 
 _LMS_LOGIN_MESSAGE = (
     "LMS 개인 데이터는 u-SAINT·LMS 연결 후 확인할 수 있어요. 화면 상단의 ‘연결’(휴대폰에서는 1/3 "

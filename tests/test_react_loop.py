@@ -21,6 +21,7 @@ from ssu_agent import privacy
 from ssu_agent.agents.react_loop import (
     _MAX_TOOL_TURNS,
     EMPTY_RESPONSE_FALLBACK,
+    TURN_LIMIT_MESSAGE,
     UPSTREAM_TOOL_UNAVAILABLE_MESSAGE,
     drop_routing_messages,
     latest_turn_messages,
@@ -301,7 +302,8 @@ async def test_loop_is_bounded_by_max_tool_turns():
     llm = _SeqLLM(
         responses=[
             AIMessage(
-                content="",
+                content="확인하겠습니다.",
+                id="preamble",
                 tool_calls=[{"name": "counter", "args": {"x": "1"}, "id": "c1"}],
             )
         ]
@@ -310,8 +312,8 @@ async def test_loop_is_bounded_by_max_tool_turns():
     result = await run_react_loop([llm], [counter], "시스템", "테스트", _state(), {})
 
     assert calls["n"] == _MAX_TOOL_TURNS
-    # No AIMessage carried content, so the loop returns the fallback tag.
-    assert result["messages"][-1].content == "[테스트] 처리 완료"
+    # Text beside a tool call is a preamble, not an answer to fall back to.
+    assert result["messages"][-1].content == f"[테스트] {TURN_LIMIT_MESSAGE}"
     assert result["messages"][-1].id is None
 
 

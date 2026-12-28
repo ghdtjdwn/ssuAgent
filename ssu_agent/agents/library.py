@@ -67,6 +67,7 @@ from ssu_agent.agents.auth_guard import (
 )
 from ssu_agent.agents.react_loop import (
     EMPTY_RESPONSE_FALLBACK,
+    TURN_LIMIT_MESSAGE,
     apply_empty_response_fallback,
     drop_routing_messages,
     latest_turn_messages,
@@ -858,6 +859,10 @@ def build_library_agent(
 
                     if hitl_triggered:
                         break
+                else:
+                    # The last allowed step still asked for tools, so no answer was written.
+                    logger.warning("library provider=%s ended at the tool step limit", provider)
+                    history.append(AIMessage(content=f"[도서관 에이전트] {TURN_LIMIT_MESSAGE}"))
 
                 output_messages = strip_thinking_blocks(
                     sanitize_messages_for_model(

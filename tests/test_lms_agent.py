@@ -89,6 +89,24 @@ def confirm_lms_export(mcp_session_id: str) -> str:
     )
 
 
+@tool
+def get_my_lms_courses(mcp_session_id: str) -> str:
+    """LMS course list."""
+    return '{"status":"OK","data":[{"courseId":1}]}'
+
+
+@tool
+def get_my_lms_materials(mcp_session_id: str) -> str:
+    """LMS material list."""
+    return '{"status":"OK","data":[{"contentId":"c"}]}'
+
+
+@tool
+def read_lms_material(mcp_session_id: str, content_id: str) -> str:
+    """Read one page of a material."""
+    return '{"status":"OK","data":{"text":"page","truncated":true,"nextCursor":"next"}}'
+
+
 def _state(session_id: str | None) -> SsuAgentState:
     return {
         "messages": [HumanMessage(content="이번 학기 과제 보여줘")],
@@ -466,3 +484,34 @@ async def test_lms_agent_defers_confirm_when_model_batches_it_with_export() -> N
 
     assert calls == {"export": 1, "confirm": 1}
     assert "[강의 파일 다운로드]" in sent.texts[-1]
+
+
+@pytest.mark.asyncio
+async def test_longest_documented_material_read_still_reaches_the_answer():
+    steps = ["get_my_lms_courses", "get_my_lms_materials", *["read_lms_material"] * 4]
+    calls = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": f"t{i}",
+                    "name": name,
+                    "args": {"content_id": "c"} if name == "read_lms_material" else {},
+                }
+            ],
+        )
+        for i, name in enumerate(steps)
+    ]
+    llm = _CapturingLmsLLM(
+        responses=[*calls, AIMessage(content="3쪽까지 요약했어요.", id="answer")]
+    )
+    graph = build_lms_agent(
+        [connected_lms_status, get_my_lms_courses, get_my_lms_materials, read_lms_material],
+        llm=llm,
+    ).compile()
+
+    result = await graph.ainvoke(_state("lms-session"))
+
+    # The streamed answer's id: the client got the answer, the checkpoint its stand-in.
+    assert result["messages"][-1].id == "answer"
+    assert result["messages"][-1].content == f"[LMS 에이전트] {privacy.REDACTED_ANSWER}"

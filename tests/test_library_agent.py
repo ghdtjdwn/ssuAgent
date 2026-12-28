@@ -30,7 +30,7 @@ from ssu_agent.agents.library import (
     build_library_agent,
     inner_react_tools,
 )
-from ssu_agent.agents.react_loop import EMPTY_RESPONSE_FALLBACK
+from ssu_agent.agents.react_loop import EMPTY_RESPONSE_FALLBACK, TURN_LIMIT_MESSAGE
 from ssu_agent.supervisor.state import SsuAgentState, bind_request_mcp_session_id
 
 # ── Mock tools ────────────────────────────────────────────────────────────────
@@ -262,6 +262,30 @@ def test_library_agent_excludes_confirm_action():
 def test_library_agent_graph_compiles():
     graph = build_library_agent(LIBRARY_TOOLS, llm=_make_library_llm())
     assert graph.compile() is not None
+
+
+@pytest.mark.asyncio
+async def test_library_loop_that_never_answers_says_it_could_not_finish():
+    @tool
+    def search_library_book(query: str) -> str:
+        """도서 검색"""
+        return "[]"
+
+    # One response with a tool call: the fake model repeats it until the step limit.
+    call = {"id": "s1", "name": "search_library_book", "args": {"query": "파이썬"}}
+    llm = _MockLibraryLLM(responses=[AIMessage(content="찾아볼게요.", tool_calls=[call])])
+    graph = build_library_agent([search_library_book], llm=llm).compile()
+
+    result = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="파이썬 책 찾아줘")],
+            "mcp_session_id": None,
+            "library_connected": False,
+            "active_agent": "library",
+        }
+    )
+
+    assert result["messages"][-1].content == f"[도서관 에이전트] {TURN_LIMIT_MESSAGE}"
 
 
 def test_unauthenticated_prompt_requires_public_read_tools():
