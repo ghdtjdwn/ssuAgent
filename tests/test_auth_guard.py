@@ -180,6 +180,13 @@ def test_course_text_about_sessions_reaches_the_model_unchanged(text: str):
 def test_internal_auth_guidance_is_a_request_for_a_session_id_not_an_explanation():
     assert contains_internal_auth_guidance("세션 ID를 알려주세요.")
     assert contains_internal_auth_guidance("계속하려면 세션 아이디가 필요합니다.")
+    assert contains_internal_auth_guidance("세션 ID를 입력해 주세요.")
+    for course_answer in (
+        "쿠키에 세션 ID를 담아 보내면 서버가 사용자를 식별합니다.",
+        "세션 ID를 전달하는 방법은 쿠키와 URL 두 가지입니다.",
+        "세션 ID가 필요한 이유는 HTTP가 상태를 저장하지 않기 때문입니다.",
+    ):
+        assert not contains_internal_auth_guidance(course_answer)
     assert not contains_internal_auth_guidance(
         "쿠키에는 세션 ID만 저장되고 실제 데이터는 서버에 있습니다."
     )

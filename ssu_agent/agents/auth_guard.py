@@ -52,7 +52,8 @@ _INTERNAL_AUTH_GUIDANCE_RE = re.compile(
     r"mcp[_\s-]*session[_\s-]*(?:id|아이디)"
     r"|mcp_session_id"
     # Only a request for the value: course answers explain what a session ID is.
-    r"|세션\s*(?:id|아이디).{0,12}(?:입력|알려|전달|보내|제공|필요|주세요)"
+    r"|세션\s*(?:id|아이디).{0,6}"
+    r"(?:(?:(?:입력|알려|전달|보내|제공)\S{0,2}\s*)?주(?:세요|시)|필요(?:합니다|해요))"
     r"|start_auth"
     r"|(?:https?://[^\s`\"'<>()]+)?/api/(?:mcp/)?auth/"
     r"(?:saint|lms|library)/start(?:\?[^\s`\"'<>()]*)?"

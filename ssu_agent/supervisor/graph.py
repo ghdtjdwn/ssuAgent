@@ -287,12 +287,12 @@ _STRONG_OTHER_DOMAIN_KEYWORDS = {
     "채플",
     "등록금",
     # Public tools only the supervisor holds: notices, meals, campus facilities.
-    "공지",
-    "메뉴",
     "식당",
     "카페",
     "시설",
 }
+# "인공지능", "공지영" and "메뉴얼" are book searches, not notices or meals.
+_NOTICE_OR_MENU_RE = re.compile(r"(?<!인)공지(?!능|영)|메뉴(?!얼)")
 _LIBRARY_CLARIFICATION_CUES = (
     "어디",
     "어느",
@@ -442,7 +442,9 @@ def _deterministic_route(state: SsuAgentState) -> str | None:
     ):
         return "lms_agent"
 
-    if any(keyword in user_text for keyword in _STRONG_OTHER_DOMAIN_KEYWORDS):
+    if _NOTICE_OR_MENU_RE.search(user_text) or any(
+        keyword in user_text for keyword in _STRONG_OTHER_DOMAIN_KEYWORDS
+    ):
         return None
 
     if any(keyword in user_text for keyword in _LIBRARY_ROUTE_KEYWORDS):
