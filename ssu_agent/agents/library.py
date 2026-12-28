@@ -222,6 +222,12 @@ def _optional_nonnegative_count(data: dict, key: str) -> int | None:
     return value
 
 
+def _zone_closed_message(zone: object) -> str | None:
+    """Return why ssuMCP reports this reading room as closed, or None if it is open."""
+    message = zone.get("unavailableMessage") if isinstance(zone, dict) else None
+    return " ".join(message.split()) or None if isinstance(message, str) else None
+
+
 def _format_public_seat_status(raw_result: object, requested_floor: int) -> str:
     """Format a live aggregate response without asking an LLM to infer vacancy."""
     text = tool_result_to_text(raw_result)
@@ -240,8 +246,16 @@ def _format_public_seat_status(raw_result: object, requested_floor: int) -> str:
     if not isinstance(floor_label, str) or not floor_label.strip():
         floor_label = "지하 1층" if requested_floor == -1 else f"{requested_floor}층"
 
+    zones = parsed.get("zones")
+    if not isinstance(zones, list):
+        zones = []
+    # A closed room reports 0 available, which is not the same as being full.
+    all_closed = available == 0 and bool(zones) and all(map(_zone_closed_message, zones))
+
     if available > 0:
         lines = [f"{floor_label}에는 현재 이용 가능한 좌석이 {available}석 있어요."]
+    elif all_closed:
+        lines = [f"{floor_label} 열람실은 지금 예약을 받지 않아요."]
     else:
         lines = [f"{floor_label}에는 현재 이용 가능한 좌석이 없어요."]
 
@@ -249,7 +263,7 @@ def _format_public_seat_status(raw_result: object, requested_floor: int) -> str:
     occupied = _optional_nonnegative_count(parsed, "occupiedSeats")
     reserved = _optional_nonnegative_count(parsed, "reservedSeats")
     out_of_service = _optional_nonnegative_count(parsed, "outOfServiceSeats")
-    if active is not None:
+    if active is not None and not all_closed:
         details = [f"운영 좌석 {active}석"]
         if occupied is not None:
             details.append(f"사용 중 {occupied}석")
@@ -260,15 +274,15 @@ def _format_public_seat_status(raw_result: object, requested_floor: int) -> str:
         lines.append(" · ".join(details) + "입니다.")
 
     zone_summaries: list[str] = []
-    zones = parsed.get("zones")
-    if isinstance(zones, list):
-        for zone in zones[:6]:
-            if not isinstance(zone, dict):
-                continue
-            label = zone.get("label")
-            zone_available = _optional_nonnegative_count(zone, "available")
-            if isinstance(label, str) and label.strip() and zone_available is not None:
-                zone_summaries.append(f"{label.strip()} {zone_available}석")
+    for zone in zones[:6]:
+        if not isinstance(zone, dict):
+            continue
+        label = zone.get("label")
+        zone_available = _optional_nonnegative_count(zone, "available")
+        if isinstance(label, str) and label.strip() and zone_available is not None:
+            closed_message = _zone_closed_message(zone)
+            state = f"운영 안 함({closed_message})" if closed_message else f"{zone_available}석"
+            zone_summaries.append(f"{label.strip()} {state}")
     if zone_summaries:
         lines.append("구역별 빈자리: " + " · ".join(zone_summaries))
 

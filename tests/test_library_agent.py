@@ -385,6 +385,24 @@ def test_public_seat_status_formatter_rejects_malformed_counts(payload: dict):
         _format_public_seat_status(json.dumps(payload), requested_floor=5)
 
 
+def test_public_seat_status_formatter_does_not_report_closed_rooms_as_full():
+    closed = {"label": "숭실멀티라운지(5F)", "available": 0, "unavailableMessage": "예약 기간 아님"}
+    full = {"label": "리클라이너(5F)", "available": 0, "unavailableMessage": None}
+    payload = {"floor": 5, "availableSeats": 0, "activeSeats": 98, "zones": [closed]}
+
+    assert _format_public_seat_status(json.dumps(payload), requested_floor=5) == (
+        "5층 열람실은 지금 예약을 받지 않아요.\n"
+        "구역별 빈자리: 숭실멀티라운지(5F) 운영 안 함(예약 기간 아님)"
+    )
+
+    payload["zones"] = [closed, full]
+    assert _format_public_seat_status(json.dumps(payload), requested_floor=5) == (
+        "5층에는 현재 이용 가능한 좌석이 없어요.\n"
+        "운영 좌석 98석입니다.\n"
+        "구역별 빈자리: 숭실멀티라운지(5F) 운영 안 함(예약 기간 아님) · 리클라이너(5F) 0석"
+    )
+
+
 # ── Integration: pre-LLM reservation auth gate ───────────────────────────────
 
 
