@@ -459,6 +459,21 @@ def test_deterministic_route_ignores_non_library_clarification_followups(
     )
 
 
+@pytest.mark.parametrize(
+    ("message_text", "expected"),
+    [
+        ("도서관 공지 알려줘", None),
+        ("도서관 카페 몇 시까지 해?", None),
+        ("도서관이랑 기숙사 식당 메뉴 알려줘", None),
+        ("도서관 5층 자리 위치 알려줘", "library_agent"),
+    ],
+)
+def test_library_shortcut_leaves_public_tool_questions_to_supervisor(
+    message_text: str, expected: str | None
+) -> None:
+    assert _deterministic_route({"messages": [HumanMessage(content=message_text)]}) == expected
+
+
 def test_deterministic_route_unrelated_messages_stay_with_supervisor() -> None:
     assert (
         _deterministic_route(

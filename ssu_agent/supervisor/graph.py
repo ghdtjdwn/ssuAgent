@@ -286,6 +286,12 @@ _STRONG_OTHER_DOMAIN_KEYWORDS = {
     "장학",
     "채플",
     "등록금",
+    # Public tools only the supervisor holds: notices, meals, campus facilities.
+    "공지",
+    "메뉴",
+    "식당",
+    "카페",
+    "시설",
 }
 _LIBRARY_CLARIFICATION_CUES = (
     "어디",

@@ -292,7 +292,8 @@ def test_unauthenticated_prompt_requires_public_read_tools():
     prompt = _build_library_prompt(False)
 
     assert "예약·이석·반납·대출 현황·내 좌석 요청" in prompt
-    assert "좌석 현황(빈자리) 조회·도서 검색·시설/학사일정/공지" in prompt
+    assert "좌석 현황(빈자리) 조회·도서 검색 등" in prompt
+    assert "공지" not in prompt  # library_agent has no notice, calendar or facility tool
     assert "반드시 해당 공개 읽기 도구를 호출해 실제 결과로 답하세요" in prompt
     assert "로그인 안내로 돌리지 마세요" in prompt
     assert (
