@@ -30,7 +30,7 @@ from ssu_agent.agents.library import (
     build_library_agent,
     inner_react_tools,
 )
-from ssu_agent.agents.react_loop import EMPTY_RESPONSE_FALLBACK
+from ssu_agent.agents.react_loop import EMPTY_RESPONSE_FALLBACK, TURN_LIMIT_MESSAGE
 from ssu_agent.supervisor.state import SsuAgentState, bind_request_mcp_session_id
 
 # ── Mock tools ────────────────────────────────────────────────────────────────
@@ -264,11 +264,36 @@ def test_library_agent_graph_compiles():
     assert graph.compile() is not None
 
 
+@pytest.mark.asyncio
+async def test_library_loop_that_never_answers_says_it_could_not_finish():
+    @tool
+    def search_library_book(query: str) -> str:
+        """도서 검색"""
+        return "[]"
+
+    # One response with a tool call: the fake model repeats it until the step limit.
+    call = {"id": "s1", "name": "search_library_book", "args": {"query": "파이썬"}}
+    llm = _MockLibraryLLM(responses=[AIMessage(content="찾아볼게요.", tool_calls=[call])])
+    graph = build_library_agent([search_library_book], llm=llm).compile()
+
+    result = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="파이썬 책 찾아줘")],
+            "mcp_session_id": None,
+            "library_connected": False,
+            "active_agent": "library",
+        }
+    )
+
+    assert result["messages"][-1].content == f"[도서관 에이전트] {TURN_LIMIT_MESSAGE}"
+
+
 def test_unauthenticated_prompt_requires_public_read_tools():
     prompt = _build_library_prompt(False)
 
     assert "예약·이석·반납·대출 현황·내 좌석 요청" in prompt
-    assert "좌석 현황(빈자리) 조회·도서 검색·시설/학사일정/공지" in prompt
+    assert "좌석 현황(빈자리) 조회·도서 검색 등" in prompt
+    assert "공지" not in prompt  # library_agent has no notice, calendar or facility tool
     assert "반드시 해당 공개 읽기 도구를 호출해 실제 결과로 답하세요" in prompt
     assert "로그인 안내로 돌리지 마세요" in prompt
     assert (
@@ -1104,7 +1129,6 @@ async def test_check_approval_confirm_called_with_action_id():
     # fail, so the message must relay the backend accept text, not claim 확정 완료.
     assert "예약 확정 완료" not in final
     assert "접수했습니다" in final
-    assert "intentId=555" in final
 
 
 @pytest.mark.asyncio
@@ -1436,7 +1460,7 @@ async def test_check_approval_async_accept_nonterminal_appends_guidance(
     result = await graph.ainvoke(Command(resume={"approved": True}), config=config)
 
     final = result["messages"][-1].content
-    assert "예약 요청을 접수했습니다. intentId=779." in final
+    assert "예약 요청을 접수했습니다." in final
     assert "아직 처리 중이에요" in final
 
 
@@ -1473,10 +1497,7 @@ async def test_check_approval_async_accept_without_wait_tool_keeps_accept_text()
 
     result = await graph.ainvoke(Command(resume={"approved": True}), config=config)
 
-    assert (
-        result["messages"][-1].content
-        == "[도서관 에이전트] 예약 요청을 접수했습니다. intentId=780."
-    )
+    assert result["messages"][-1].content == "[도서관 에이전트] 예약 요청을 접수했습니다."
 
 
 @pytest.mark.asyncio

@@ -65,6 +65,8 @@ backstop은 계속 ssuMCP의 `AUTH_REQUIRED` 결과와 ssuAgent의 후처리 gua
 좌석 현황·도서 검색·시설/학사일정/공지 같은 공개 조회는 반드시 공개 읽기 도구를
 호출해 실제 결과로 답하고, 로그인 안내로 돌리지 말라고 명시했다.
 
+> 갱신 (2026-12-28): `library_agent`에는 시설·학사일정·공지 도구가 없으므로 prompt에서 이 항목을 뺐다.
+
 무료 LLM rate limit 또는 provider fallback은 관찰을 혼동할 수 있으므로, 무료 LLM이
 rate-limited되지 않은 상태에서 재검증한다.
 

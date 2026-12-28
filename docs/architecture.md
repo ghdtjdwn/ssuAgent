@@ -23,7 +23,7 @@
 
 FastAPI lifespan이 PostgreSQL connection pool, LangGraph `AsyncPostgresSaver`, `thread_owners`, supervisor graph를 초기화한다. startup은 배포 전 checkpoint의 legacy `mcp_session_id` channel만 bounded batch로 `None` 치환하고, owner row lock을 사용하는 checkpoint lifecycle fence를 세 saver table에 설치한다. scrub, delete, retention, saver write는 모두 owner → checkpoint lock order를 사용하고 여러 owner는 `thread_id` 순서로 잡는다. `thread_id`는 checkpoint key이고 `mcp_session_id`는 ssuMCP private tool 권한이다. live capability는 request-scoped `ContextVar`에만 바인딩하고 legacy state channel에는 `None`을 써서 HITL checkpoint에 재사용 가능한 bearer를 남기지 않는다. 재로그인과 resume은 매 request의 최신 capability를 사용한다.
 
-Supervisor는 공개 campus 도구를 직접 처리하거나 route marker를 통해 Academic, Library, LMS subgraph로 전환한다. 각 subgraph는 startup에 ssuMCP에서 받아 도메인별로 나눈 MCP 도구를 사용하며 transport 종료·일시적 502/503/504에는 한 번만 재연결해 재시도한다. 모델에는 MCP session 원문과 내부 인증 안내를 노출하지 않는다.
+Supervisor는 공개 campus 도구를 직접 처리하거나 route marker를 통해 Academic, Library, LMS subgraph로 전환한다. 한 질문이 여러 영역을 물으면 먼저 요청된 subgraph 하나만 실행하고, 답하지 않은 영역은 따로 물어 달라고 스트림으로 안내한다. 각 subgraph는 startup에 ssuMCP에서 받아 도메인별로 나눈 MCP 도구를 사용하며 transport 종료·일시적 502/503/504에는 한 번만 재연결해 재시도한다. 모델에는 MCP session 원문과 내부 인증 안내를 노출하지 않는다.
 
 LLM sequence는 `LLM_PROVIDERS`에 적은 provider를 그 순서로 구성한다. 기본값은 Claude만 쓰며, `claude-haiku-5-5` 뒤에 같은 키의 `claude-sonnet-5-5`가 대체 모델로 붙는다. `anthropic,groq,gemini,openrouter`로 바꾸면 Anthropic → Groq → Gemini → OpenRouter chain이 돌아온다. agent의 수동 tool loop가 provider 실패 시 다음 모델로 넘어가며, 사용할 provider가 하나도 없으면 시작 가능한 agent를 만들지 않고 명시적으로 실패한다([ADR 0027](adr/0027-claude-only-provider-selection.md)).
 

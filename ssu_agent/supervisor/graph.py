@@ -19,6 +19,7 @@ Chosen pattern — "Route Marker + Post-Router":
      The marker tools do NO work; they're lightweight signals for step 2.
   2. post_supervisor_node: scans state for routing markers and returns
      Command(goto=target) to transition the parent graph to a sub-agent node.
+     Only the first requested agent runs; a notice names the ones left out.
   3. Sub-agent nodes (library_agent, academic_agent, lms_agent) are embedded as
      compiled subgraphs. Interrupt() inside a subgraph node propagates up through
      the parent graph correctly — this is why sub-agents must be NODES, not tool
@@ -75,7 +76,11 @@ from ssu_agent.agents.auth_guard import (
 )
 from ssu_agent.agents.library import build_library_agent
 from ssu_agent.agents.lms import build_lms_agent
-from ssu_agent.agents.react_loop import drop_routing_messages, latest_turn_messages
+from ssu_agent.agents.react_loop import (
+    AGENT_TEXT_EVENT,
+    drop_routing_messages,
+    latest_turn_messages,
+)
 from ssu_agent.llm_factory import (
     chain_provider_failure,
     get_llm_sequence,
@@ -222,6 +227,11 @@ def _make_routing_tools() -> list[BaseTool]:
 
 
 _ROUTE_RE = re.compile(r"ROUTE_TO:(\w+)")
+_AGENT_TOPICS = {
+    "library_agent": "도서관",
+    "academic_agent": "학사(시간표·성적 등)",
+    "lms_agent": "LMS(과제·강의자료 등)",
+}
 _LIBRARY_ROUTE_KEYWORDS = ("도서관", "열람실", "좌석")
 _LMS_DIRECT_ROUTE_RE = re.compile(
     r"(?<![A-Za-z0-9])lms(?![A-Za-z0-9])|(?:강의|수업)\s*(?:파일|자료)"
@@ -276,7 +286,13 @@ _STRONG_OTHER_DOMAIN_KEYWORDS = {
     "장학",
     "채플",
     "등록금",
+    # Public tools only the supervisor holds: notices, meals, campus facilities.
+    "식당",
+    "카페",
+    "시설",
 }
+# "인공지능", "공지영" and "메뉴얼" are book searches, not notices or meals.
+_NOTICE_OR_MENU_RE = re.compile(r"(?<!인)공지(?!능|영)|메뉴(?!얼)")
 _LIBRARY_CLARIFICATION_CUES = (
     "어디",
     "어느",
@@ -314,6 +330,8 @@ prepare_lms_material_export → confirm_lms_material_export로 처리합니다.
 라우팅 규칙(중요): 인사·잡담(예: "안녕", "뭐해")이나 도서관/학사/LMS 어디에도
 해당하지 않는 범위 밖 질문은 transfer 도구를 호출하지 말고 당신이 직접 간단히
 답하세요. 전문 에이전트는 실제로 해당 도메인 데이터가 필요할 때만 호출합니다.
+한 질문이 도서관/학사/LMS 중 둘 이상을 함께 물으면 해당하는 transfer 도구를 질문에 나온 순서대로
+한 번에 모두 호출하세요. 첫 영역만 답변되고, 나머지를 따로 물어 달라는 안내는 시스템이 보냅니다.
 인증 시작·세션 전달·로그인 URL 생성은 채팅 모델의 역할이 아닙니다. 사용자에게 내부 세션
 값이나 서버 로그인 URL을 요청하거나 보여주지 마세요.
 
@@ -424,7 +442,9 @@ def _deterministic_route(state: SsuAgentState) -> str | None:
     ):
         return "lms_agent"
 
-    if any(keyword in user_text for keyword in _STRONG_OTHER_DOMAIN_KEYWORDS):
+    if _NOTICE_OR_MENU_RE.search(user_text) or any(
+        keyword in user_text for keyword in _STRONG_OTHER_DOMAIN_KEYWORDS
+    ):
         return None
 
     if any(keyword in user_text for keyword in _LIBRARY_ROUTE_KEYWORDS):
@@ -439,20 +459,39 @@ def _deterministic_route(state: SsuAgentState) -> str | None:
     return None
 
 
-def _post_supervisor(state: SsuAgentState) -> Command:
-    """Check the current user turn for a supervisor routing marker."""
-    for msg in reversed(state["messages"]):
+def _requested_agents(messages: list) -> list[str]:
+    """Distinct routing targets of the current user turn, in the order requested."""
+    targets: list[str] = []
+    for msg in reversed(messages):
         if isinstance(msg, HumanMessage) or (
             isinstance(msg, dict) and msg.get("role") in {"user", "human"}
         ):
             break
         content = getattr(msg, "content", "")
-        if isinstance(content, str):
-            m = _ROUTE_RE.search(content)
-            if m:
-                target = m.group(1)
-                return Command(goto=target, update={"active_agent": target})
-    return Command(goto=END)
+        if isinstance(content, str) and (m := _ROUTE_RE.search(content)):
+            targets.append(m.group(1))
+    return list(dict.fromkeys(reversed(targets)))
+
+
+def _post_supervisor(state: SsuAgentState) -> Command:
+    """Route to the first agent the supervisor requested in the current user turn."""
+    targets = _requested_agents(state["messages"])
+    if not targets:
+        return Command(goto=END)
+    return Command(goto=targets[0], update={"active_agent": targets[0]})
+
+
+async def _post_supervisor_node(state: SsuAgentState, config: RunnableConfig) -> Command:
+    first, *skipped = _requested_agents(state["messages"]) or [None]
+    if skipped:
+        # Sent before the hand-off so it also reaches a turn that pauses for approval.
+        notice = (
+            f"한 번에 한 영역씩 답할 수 있어서 {_AGENT_TOPICS[first]} 질문부터 답할게요. "
+            f"{', '.join(_AGENT_TOPICS[name] for name in skipped)} 질문은 "
+            "따로 다시 보내 주세요.\n\n"
+        )
+        await adispatch_custom_event(AGENT_TEXT_EVENT, {"text": notice}, config=config)
+    return _post_supervisor(state)
 
 
 # ── Graph builder ─────────────────────────────────────────────────────────────
@@ -578,7 +617,7 @@ async def build_supervisor_graph(
     builder = StateGraph(SsuAgentState)
 
     builder.add_node("supervisor", supervisor_node)
-    builder.add_node("post_supervisor", _post_supervisor)
+    builder.add_node("post_supervisor", _post_supervisor_node)
     builder.add_node("library_agent", library_subgraph)
     builder.add_node("academic_agent", academic_subgraph)
     builder.add_node("lms_agent", lms_subgraph)

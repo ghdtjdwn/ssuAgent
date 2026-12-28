@@ -51,7 +51,9 @@ _LEGACY_LMS_ERROR_PREFIX = "LMS API 오류가 발생했습니다. 잠시 후 다
 _INTERNAL_AUTH_GUIDANCE_RE = re.compile(
     r"mcp[_\s-]*session[_\s-]*(?:id|아이디)"
     r"|mcp_session_id"
-    r"|세션\s*(?:id|ID|아이디)"
+    # Only a request for the value: course answers explain what a session ID is.
+    r"|세션\s*(?:id|아이디).{0,6}"
+    r"(?:(?:(?:입력|알려|전달|보내|제공)\S{0,2}\s*)?주(?:세요|시)|필요(?:합니다|해요))"
     r"|start_auth"
     r"|(?:https?://[^\s`\"'<>()]+)?/api/(?:mcp/)?auth/"
     r"(?:saint|lms|library)/start(?:\?[^\s`\"'<>()]*)?"
@@ -70,12 +72,15 @@ _SESSION_ASSIGNMENT_RE = re.compile(
     r"[\"']?[A-Za-z0-9._:-]{6,}[\"']?",
     re.IGNORECASE,
 )
+# ssuMCP issues handles as UUID v4 (McpAuthSessionId.generate): 36 characters that always
+# include the version digit 4. A long value with a digit covers them and leaves course
+# text such as "session hijacking" or "session 2026-12-28" readable.
 _SESSION_REFERENCE_RE = re.compile(
     r"(?:mcp[_\s-]*session(?:[_\s-]*(?:id|아이디))?"
     r"|session(?:[_\s-]*(?:id|아이디))?"
     r"|세션(?:\s*(?:id|ID|아이디))?)"
-    r"\s*(?::|=|is\s+|was\s+|값은?\s*)?"
-    r"[\"']?[A-Za-z0-9][A-Za-z0-9._:-]{5,}[\"']?",
+    r"\s*(?:[:=]\s*|is\s+|was\s+|값은?\s*)?"
+    r"[\"']?(?=[A-Za-z._:-]{0,35}\d)[A-Za-z0-9][A-Za-z0-9._:-]{15,}[\"']?",
     re.IGNORECASE,
 )
 _SESSION_DESCRIPTION_RE = re.compile(

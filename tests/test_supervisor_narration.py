@@ -350,3 +350,45 @@ async def test_real_supervisor_graph_suppresses_handoff_narration(monkeypatch) -
     assert "전달했습니다" not in text
     assert "좌석 예약은 도서관 로그인 후 이용할 수 있어요" in text
     assert any(e["type"] == "handoff" and e["agent"] == "library" for e in out)
+
+
+async def test_mixed_domain_question_answers_the_first_and_names_the_rest(monkeypatch) -> None:
+    from langgraph.checkpoint.memory import MemorySaver
+
+    query = "시간표랑 이번 주 과제 같이 알려줘"
+    llm = _StreamingMessagesListChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": f"t-{agent}",
+                        "name": f"transfer_to_{agent}_agent",
+                        "args": {"query": query},
+                    }
+                    for agent in ("academic", "lms")
+                ],
+            ),
+            AIMessage(content="월요일 1교시 자료구조예요."),
+        ]
+    )
+    graph = await build_supervisor_graph(all_tools=[], llm=llm, checkpointer=MemorySaver())
+    monkeypatch.setattr(main, "_graph", graph)
+
+    out = await _collect(
+        {
+            "messages": [HumanMessage(content=query)],
+            "mcp_session_id": None,
+            "library_connected": False,
+            "active_agent": None,
+        },
+        {"configurable": {"thread_id": "mixed-domains"}},
+    )
+
+    text = "".join(e["content"] for e in out if e["type"] == "text")
+    notice, answer = text.split("\n\n", 1)
+    assert "학사(시간표·성적 등) 질문부터" in notice
+    assert "LMS(과제·강의자료 등) 질문은 따로 다시 보내 주세요." in notice
+    assert "u-SAINT를 연결한 뒤" in answer  # the academic agent replied
+    assert [e["agent"] for e in out if e["type"] == "handoff"][-1] == "academic"
+    assert out[-1]["type"] == "done"

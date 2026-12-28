@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
 from ssu_agent.agents import auth_guard
@@ -129,6 +130,66 @@ def test_unstructured_history_redacts_a_previous_session_handle():
 
     assert old_session not in safe
     assert "backend rejected" in safe
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "backend rejected session {}",
+        "session={}",
+        "session: '{}'",
+        "session id is {}",
+        "Session ID {}",
+        "mcp session {}",
+        "mcp_session_id={}",
+        '"mcpSessionId": "{}"',
+        "세션 {}",
+        "세션 값은 {}",
+        "세션 아이디: {}",
+        "세션 ID {}를 찾을 수 없어요",
+    ],
+)
+def test_every_reference_to_an_older_ssumcp_handle_is_redacted(template: str):
+    # Same generator as ssuMCP's McpAuthSessionId.generate(): a random UUID v4.
+    # The last one has no digit except the version, the hardest case for the pattern.
+    handles = [str(uuid.uuid4()) for _ in range(200)]
+    handles.append("abcdefab-cdef-4abc-abcd-abcdefabcdef")
+    for handle in handles:
+        assert uuid.UUID(handle).version == 4
+        text = template.format(handle)
+        assert handle not in sanitize_tool_result_for_model(text, "new-session-handle")
+        [message] = sanitize_messages_for_model([HumanMessage(content=text)])
+        assert handle not in message.content
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "session hijacking이 뭐야? 과제 설명해줘",
+        "3주차 session tracking 자료 요약해줘",
+        "HTTP Session management: session tracking with cookies. Session hijacking attack.",
+        "세션 storage와 session 2026-12-28 강의",
+    ],
+)
+def test_course_text_about_sessions_reaches_the_model_unchanged(text: str):
+    assert sanitize_tool_result_for_model(text) == text
+    [message] = sanitize_messages_for_model([HumanMessage(content=text)])
+    assert message.content == text
+
+
+def test_internal_auth_guidance_is_a_request_for_a_session_id_not_an_explanation():
+    assert contains_internal_auth_guidance("세션 ID를 알려주세요.")
+    assert contains_internal_auth_guidance("계속하려면 세션 아이디가 필요합니다.")
+    assert contains_internal_auth_guidance("세션 ID를 입력해 주세요.")
+    for course_answer in (
+        "쿠키에 세션 ID를 담아 보내면 서버가 사용자를 식별합니다.",
+        "세션 ID를 전달하는 방법은 쿠키와 URL 두 가지입니다.",
+        "세션 ID가 필요한 이유는 HTTP가 상태를 저장하지 않기 때문입니다.",
+    ):
+        assert not contains_internal_auth_guidance(course_answer)
+    assert not contains_internal_auth_guidance(
+        "쿠키에는 세션 ID만 저장되고 실제 데이터는 서버에 있습니다."
+    )
 
 
 def test_history_redaction_is_non_mutating_and_preserves_domain_data():
