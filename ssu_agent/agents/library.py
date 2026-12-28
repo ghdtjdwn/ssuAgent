@@ -631,7 +631,12 @@ async def _follow_reservation_wait_status(
         mcp_session_id,
     )
     intent_match = _WAIT_INTENT_ID_RE.search(raw_confirm_text)
-    if intent_match is None or wait_status_tool is None:
+    if intent_match is None:
+        return accept_message
+    # ssuMCP's accept text goes on to tell a model how to poll and names mcp_session_id,
+    # which the stream replaces with the connect notice.
+    accept_message = "예약 요청을 접수했습니다."
+    if wait_status_tool is None:
         return accept_message
 
     intent_id = int(intent_match.group(1))

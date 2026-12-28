@@ -30,6 +30,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
 from ssu_agent import main
+from ssu_agent.agents.library import _WAIT_STILL_PROCESSING_GUIDANCE
 from ssu_agent.supervisor.graph import build_supervisor_graph
 
 # Same shape the real library agent passes to interrupt(): a type tag plus the
@@ -138,7 +139,13 @@ def _make_recording_confirm_tool(confirm_calls: list[dict]):
         """예약 확정"""
         confirm_calls.append({"mcp_session_id": mcp_session_id, "action_id": action_id})
         return json.dumps(
-            {"status": "OK", "data": "예약 요청을 접수했습니다. intentId=314."},
+            {
+                "status": "OK",
+                # ssuMCP ConfirmActionMcpTool.acceptedReservationResponse, verbatim.
+                "data": "예약 요청을 접수했습니다. intentId=314. 보통 수 초 내 처리됩니다. "
+                "같은 mcp_session_id로 get_library_wait_status(intent_id=314)를 호출해 "
+                "최종 결과를 확인하세요.",
+            },
             ensure_ascii=False,
         )
 
@@ -174,11 +181,18 @@ def _make_full_hitl_llm() -> _HitlLLM:
     )
 
 
-async def _build_full_hitl_graph(confirm_calls: list[dict]):
+@tool
+def get_library_wait_status(mcp_session_id: str, intent_id: int) -> str:
+    """대기 현황 조회"""
+    return f"intentId={intent_id}, status=RESERVING, outcome=null, message=null. Next action: poll."
+
+
+async def _build_full_hitl_graph(confirm_calls: list[dict], *extra_tools):
     return await build_supervisor_graph(
         all_tools=[
             _make_content_and_artifact_prepare_tool(),
             _make_recording_confirm_tool(confirm_calls),
+            *extra_tools,
         ],
         llm=_make_full_hitl_llm(),
         checkpointer=MemorySaver(),
@@ -194,11 +208,26 @@ def _initial_full_hitl_state():
     }
 
 
+@pytest.mark.parametrize(
+    ("extra_tools", "expected"),
+    [
+        ((), "예약 요청을 접수했습니다."),
+        (
+            (get_library_wait_status,),
+            f"예약 요청을 접수했습니다.\n{_WAIT_STILL_PROCESSING_GUIDANCE}",
+        ),
+    ],
+    ids=["no-wait-tool", "still-processing"],
+)
 async def test_full_graph_resume_approved_invokes_confirm_and_streams_message(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, extra_tools: tuple, expected: str
 ) -> None:
+    async def no_sleep(delay: float) -> None:  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr("ssu_agent.agents.library.asyncio.sleep", no_sleep)
     confirm_calls: list[dict] = []
-    monkeypatch.setattr(main, "_graph", await _build_full_hitl_graph(confirm_calls))
+    monkeypatch.setattr(main, "_graph", await _build_full_hitl_graph(confirm_calls, *extra_tools))
     config = {"configurable": {"thread_id": "full-hitl-approve"}}
 
     interrupted = await _collect(_initial_full_hitl_state(), config)
@@ -216,10 +245,7 @@ async def test_full_graph_resume_approved_invokes_confirm_and_streams_message(
     resumed = await _collect(main.build_resume_command(req), config, "fresh-session")
 
     assert confirm_calls == [{"mcp_session_id": "fresh-session", "action_id": 314}]
-    assert any(
-        e["type"] == "text" and "예약 요청을 접수했습니다. intentId=314." in e["content"]
-        for e in resumed
-    )
+    assert "".join(e["content"] for e in resumed if e["type"] == "text") == expected
     assert resumed[-1]["type"] == "done"
 
 

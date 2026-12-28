@@ -1104,7 +1104,6 @@ async def test_check_approval_confirm_called_with_action_id():
     # fail, so the message must relay the backend accept text, not claim 확정 완료.
     assert "예약 확정 완료" not in final
     assert "접수했습니다" in final
-    assert "intentId=555" in final
 
 
 @pytest.mark.asyncio
@@ -1436,7 +1435,7 @@ async def test_check_approval_async_accept_nonterminal_appends_guidance(
     result = await graph.ainvoke(Command(resume={"approved": True}), config=config)
 
     final = result["messages"][-1].content
-    assert "예약 요청을 접수했습니다. intentId=779." in final
+    assert "예약 요청을 접수했습니다." in final
     assert "아직 처리 중이에요" in final
 
 
@@ -1473,10 +1472,7 @@ async def test_check_approval_async_accept_without_wait_tool_keeps_accept_text()
 
     result = await graph.ainvoke(Command(resume={"approved": True}), config=config)
 
-    assert (
-        result["messages"][-1].content
-        == "[도서관 에이전트] 예약 요청을 접수했습니다. intentId=780."
-    )
+    assert result["messages"][-1].content == "[도서관 에이전트] 예약 요청을 접수했습니다."
 
 
 @pytest.mark.asyncio
