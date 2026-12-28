@@ -126,6 +126,9 @@ ssuAI에는 상단 연결 패널이라는 정식 인증 경로가 있다. 내부
 - private tool schema와 prompt에서 세션 인자를 제거하고, wrapper가 실제 호출에만 주입한다.
 - 정상 tool 결과에서도 세션 ID·로그인 URL·developer 지침을 제거한 뒤 모델에 전달한다.
 - 과거 도서관 tool call/result와 supervisor 입력에서도 session/auth lifecycle 흔적을 제거한다.
+- 이전 세션 값은 `session`·`세션` 뒤에 오는, 숫자가 든 16자 이상의 값만 지운다(2026-12-28 갱신). ssuMCP 세션 값은
+  UUID v4라 모두 해당한다. 전에는 6자 이상이면 지워 `session hijacking` 같은 강의 내용까지 사라졌다.
+  최종 문장 검사도 세션 ID를 요구하는 표현만 차단하고, 세션 ID를 설명하는 답은 통과시킨다.
 - 새 도메인 요청은 과거 다른 도메인 턴을 model 입력에서 제거하고, 같은 agent의 연속 후속만
   직전 한 턴을 유지한다.
 - 도서관 로그인 후속은 메시지 출처로 직전 예약 요청을 유지하고, 학사 후속은 직전 private
